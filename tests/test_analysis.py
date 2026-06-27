@@ -35,6 +35,25 @@ def test_search_scopes_filters_by_asset_type():
     results = search_scopes(entries, "", asset_type="GOOGLE_PLAY_APP_ID")
     assert [r["asset_identifier"] for r in results] == ["com.acme.app"]
 
+
+def test_search_scopes_matches_instruction_field():
+    entries = [{"handle": "acme", "scopes": SCOPES}]
+    results = search_scopes(entries, "legacy")
+    assert len(results) == 1
+    assert results[0]["asset_identifier"] == "old.acme.com"
+
+
+def test_rank_programs_tie_break_by_handle():
+    programs = [
+        {"handle": "beta", "offers_bounties": True, "scope_count": 5, "max_severity": "medium"},
+        {"handle": "alpha", "offers_bounties": True, "scope_count": 5, "max_severity": "medium"},
+    ]
+    ranked = rank_programs(programs)
+    assert ranked[0]["score"] == ranked[1]["score"]
+    assert ranked[0]["handle"] == "alpha"
+    assert ranked[1]["handle"] == "beta"
+
+
 def test_rank_programs_orders_by_score():
     programs = [
         {"handle": "low", "offers_bounties": False, "scope_count": 1, "max_severity": "low"},
