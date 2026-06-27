@@ -1,0 +1,39 @@
+# tests/test_server.py
+from mcp.server.fastmcp import FastMCP
+from hackerone_mcp.config import Config
+from hackerone_mcp.server import build_server, main
+
+
+class FakeCache:
+    def get_or_compute(self, key, compute, refresh=False):
+        return compute()
+
+
+class FakeClient:
+    def list_programs(self):
+        return [{"handle": "acme"}]
+
+
+def _config(tmp_path):
+    return Config(username="u", api_token="t", cache_dir=tmp_path, cache_ttl=3600)
+
+def test_build_server_returns_fastmcp(tmp_path):
+    server = build_server(config=_config(tmp_path),
+                          client=FakeClient(), cache=FakeCache())
+    assert isinstance(server, FastMCP)
+
+def test_check_auth_success(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("H1_USERNAME", "u")
+    monkeypatch.setenv("H1_API_TOKEN", "t")
+    monkeypatch.setattr("hackerone_mcp.server.HackerOneClient",
+                        lambda *a, **k: FakeClient())
+    rc = main(["--check-auth"])
+    assert rc == 0
+    assert "OK" in capsys.readouterr().out
+
+def test_check_auth_missing_config(monkeypatch, capsys):
+    monkeypatch.delenv("H1_USERNAME", raising=False)
+    monkeypatch.delenv("H1_API_TOKEN", raising=False)
+    rc = main(["--check-auth"])
+    assert rc == 1
+    assert "Config error" in capsys.readouterr().out
