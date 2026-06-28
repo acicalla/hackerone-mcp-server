@@ -1,5 +1,6 @@
 import pytest
 from hackerone_mcp import tools
+from hackerone_mcp.client import HackerOneError
 
 
 class FakeCache:
@@ -63,6 +64,32 @@ def test_rank_programs_logic_adds_scope_count_and_score():
     ranked = tools.rank_programs_logic(client, FakeCache())
     assert ranked[0]["scope_count"] == 1
     assert "score" in ranked[0]
+
+def test_search_scopes_logic_skips_program_that_errors():
+    class FlakyClient(FakeClient):
+        def get_structured_scopes(self, handle):
+            if handle == "beta":
+                raise HackerOneError("no access", status=404)
+            return self._scopes.get(handle, [])
+    client = FlakyClient(
+        programs=[{"handle": "acme"}, {"handle": "beta"}],
+        scopes={"acme": [{"asset_type": "URL", "asset_identifier": "api.acme.com",
+                          "eligible_for_submission": True}]})
+    results = tools.search_scopes_logic(client, FakeCache(), "api")
+    assert [r["handle"] for r in results] == ["acme"]
+
+def test_search_scopes_logic_respects_limit():
+    client = FakeClient(
+        programs=[{"handle": "acme"}, {"handle": "beta"}],
+        scopes={
+            "acme": [{"asset_type": "URL", "asset_identifier": "api.acme.com",
+                      "eligible_for_submission": True}],
+            "beta": [{"asset_type": "URL", "asset_identifier": "api.beta.com",
+                      "eligible_for_submission": True}],
+        })
+    results = tools.search_scopes_logic(client, FakeCache(), "api", limit=1)
+    assert [r["handle"] for r in results] == ["acme"]
+    assert ("scopes", "beta") not in client.calls
 
 def test_raw_get_logic_rejects_full_url():
     with pytest.raises(ValueError):

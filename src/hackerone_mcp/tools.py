@@ -1,6 +1,7 @@
 from typing import Optional
 
 from . import analysis
+from .client import HackerOneError
 
 
 def list_programs_logic(client, cache, refresh: bool = False) -> list:
@@ -20,33 +21,43 @@ def program_scopes_logic(client, cache, handle: str, refresh: bool = False) -> d
     return analysis.summarize_scope(scopes)
 
 
-def _all_program_scopes(client, cache, refresh: bool = False) -> list:
+def _all_program_scopes(client, cache, refresh: bool = False,
+                        limit: Optional[int] = None) -> list:
     programs = cache.get_or_compute("programs", client.list_programs, refresh=refresh)
+    if limit is not None:
+        programs = programs[:limit]
     entries = []
     for program in programs:
         handle = program.get("handle")
         if not handle:
             continue
-        scopes = cache.get_or_compute(
-            f"scopes:{handle}",
-            lambda h=handle: client.get_structured_scopes(h),
-            refresh=refresh,
-        )
+        try:
+            scopes = cache.get_or_compute(
+                f"scopes:{handle}",
+                lambda h=handle: client.get_structured_scopes(h),
+                refresh=refresh,
+            )
+        except HackerOneError:
+            # One program being unavailable (no access, 404, rate limit after
+            # retries) must not abort scanning the rest.
+            continue
         entries.append({"handle": handle, "scopes": scopes, "program": program})
     return entries
 
 
 def search_scopes_logic(client, cache, query: str,
                         asset_type: Optional[str] = None,
-                        refresh: bool = False) -> list:
+                        refresh: bool = False,
+                        limit: Optional[int] = None) -> list:
     entries = [{"handle": e["handle"], "scopes": e["scopes"]}
-               for e in _all_program_scopes(client, cache, refresh)]
+               for e in _all_program_scopes(client, cache, refresh, limit)]
     return analysis.search_scopes(entries, query, asset_type)
 
 
-def rank_programs_logic(client, cache, refresh: bool = False) -> list:
+def rank_programs_logic(client, cache, refresh: bool = False,
+                        limit: Optional[int] = None) -> list:
     enriched = []
-    for entry in _all_program_scopes(client, cache, refresh):
+    for entry in _all_program_scopes(client, cache, refresh, limit):
         program = entry["program"]
         scope_count = sum(1 for s in entry["scopes"]
                           if s.get("eligible_for_submission"))

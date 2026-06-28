@@ -42,15 +42,23 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
 
     @mcp.tool()
     def search_scopes(query: str, asset_type: Optional[str] = None,
-                      refresh: bool = False):
-        """Search assets across ALL your programs by keyword and optional asset_type."""
+                      refresh: bool = False, limit: Optional[int] = None):
+        """Search assets across your programs by keyword and optional asset_type.
+
+        Scans every program you can access, which on a cold cache means one API
+        call per program and can be slow/rate-limited. Pass `limit` (e.g. 50) to
+        scan only the first N programs for a quick result."""
         return _safe(lambda: tools.search_scopes_logic(
-            client, cache, query, asset_type, refresh))
+            client, cache, query, asset_type, refresh, limit))
 
     @mcp.tool()
-    def rank_programs(refresh: bool = False):
-        """Rank your programs by attractiveness (bounties, scope breadth, severity)."""
-        return _safe(lambda: tools.rank_programs_logic(client, cache, refresh))
+    def rank_programs(refresh: bool = False, limit: Optional[int] = None):
+        """Rank your programs by attractiveness (bounties, scope breadth, severity).
+
+        Scans every program you can access, which on a cold cache means one API
+        call per program and can be slow/rate-limited. Pass `limit` (e.g. 50) to
+        rank only the first N programs for a quick result."""
+        return _safe(lambda: tools.rank_programs_logic(client, cache, refresh, limit))
 
     @mcp.tool()
     def get_balance():
