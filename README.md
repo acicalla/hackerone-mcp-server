@@ -28,6 +28,10 @@ Verify your token works:
 ```bash
 H1_USERNAME=you H1_API_TOKEN=xxxx python -m hackerone_mcp --check-auth
 ```
+On Windows PowerShell:
+```powershell
+$env:H1_USERNAME="you"; $env:H1_API_TOKEN="xxxx"; python -m hackerone_mcp --check-auth
+```
 Expected: `OK: authenticated as you. N program(s) accessible.`
 
 ## Connect to Claude Desktop

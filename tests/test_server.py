@@ -1,7 +1,8 @@
 # tests/test_server.py
 from mcp.server.fastmcp import FastMCP
+from hackerone_mcp.client import HackerOneError
 from hackerone_mcp.config import Config
-from hackerone_mcp.server import build_server, main
+from hackerone_mcp.server import _safe, build_server, main
 
 
 class FakeCache:
@@ -37,3 +38,13 @@ def test_check_auth_missing_config(monkeypatch, capsys):
     rc = main(["--check-auth"])
     assert rc == 1
     assert "Config error" in capsys.readouterr().out
+
+
+def test_safe_converts_hackerone_error():
+    result = _safe(lambda: (_ for _ in ()).throw(HackerOneError("boom", status=429)))
+    assert result == {"error": "boom", "status": 429}
+
+
+def test_safe_converts_unexpected_error():
+    result = _safe(lambda: (_ for _ in ()).throw(ValueError("nope")))
+    assert result == {"error": "nope", "status": None}
