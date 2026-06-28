@@ -8,6 +8,7 @@ from . import analysis, tools
 from .cache import DiskCache
 from .client import HackerOneClient, HackerOneError
 from .config import ConfigError, load_config
+from .graphql_client import HackerOneGraphQLClient
 
 
 def _safe(fn):
@@ -19,10 +20,11 @@ def _safe(fn):
         return {"error": str(exc), "status": None}
 
 
-def build_server(config=None, client=None, cache=None) -> FastMCP:
+def build_server(config=None, client=None, cache=None, gql=None) -> FastMCP:
     config = config or load_config()
     client = client or HackerOneClient(config.username, config.api_token)
     cache = cache or DiskCache(config.cache_dir, config.cache_ttl)
+    gql = gql or HackerOneGraphQLClient()
     mcp = FastMCP("hackerone")
 
     @mcp.tool()
@@ -75,6 +77,34 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
         """List your own submitted reports (compact: id, title, state, dates).
         Use get_report(id) for the full detail of one report."""
         return _safe(lambda: tools.list_my_reports_logic(client))
+
+    @mcp.tool()
+    def search_disclosed_reports(query: Optional[str] = None,
+                                 severity: Optional[str] = None,
+                                 cwe: Optional[str] = None,
+                                 cve: Optional[str] = None,
+                                 program: Optional[str] = None,
+                                 size: int = 25, from_: int = 0,
+                                 refresh: bool = False):
+        """Search HackerOne's PUBLIC disclosed reports (hacktivity). Filters:
+        free-text `query`; `severity` (critical/high/medium/low); `cwe`
+        (vuln-class name, e.g. "Cross-site Scripting (XSS)"); `cve`
+        (e.g. CVE-2024-1234); `program` (a team handle, e.g. "curl"). Use
+        `size`/`from_` to page. Returns {total_count, results[...]}."""
+        return _safe(lambda: tools.search_disclosed_reports_logic(
+            gql, cache, query, severity, cwe, cve, program, size, from_, refresh))
+
+    @mcp.tool()
+    def list_cwe_types(refresh: bool = False):
+        """List valid CWE/weakness names usable as the `cwe` filter in
+        search_disclosed_reports."""
+        return _safe(lambda: tools.list_cwe_types_logic(gql, cache, refresh))
+
+    @mcp.tool()
+    def search_directory(term: str = "", refresh: bool = False):
+        """Search HackerOne's public program directory by name/handle term.
+        Returns up to 10 matches (name, handle)."""
+        return _safe(lambda: tools.search_directory_logic(gql, cache, term, refresh))
 
     @mcp.tool()
     def search_scopes(query: str, asset_type: Optional[str] = None,
