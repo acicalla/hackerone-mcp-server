@@ -63,12 +63,17 @@ Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
 - `list_programs` — programs your account can access
 - `get_program` — full policy/details for a handle
 - `get_program_scopes` — structured scopes, summarized in/out of scope
-- `search_scopes` — search assets across all your programs
-- `rank_programs` — rank programs for hunting (bounties, scope, severity)
+- `search_scopes` — search assets across your programs (`limit` for a quick scan)
+- `rank_programs` — rank programs for hunting (bounties, scope, severity; `limit` for a quick scan)
 - `get_balance`, `list_earnings` — your payments
 - `get_report` — read a report by id
 - `draft_report` — format a report in markdown (you submit it yourself)
 - `raw_get` — authenticated read-only GET against any v1 API path
+
+> **Note:** `search_scopes` and `rank_programs` scan every program you can access
+> (one API call per program on a cold cache — potentially hundreds). Results are
+> cached for an hour, so the first call is slow and later calls are fast. Pass
+> `limit` (e.g. 50) for a quick partial scan, or `refresh=true` to bypass the cache.
 
 ## Security
 Your API token is stored in plaintext in the client config file. Protect that
