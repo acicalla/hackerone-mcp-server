@@ -101,3 +101,13 @@ def test_list_my_reports_hits_endpoint_and_flattens():
                    "links": {}}))
     reports = HackerOneClient("u", "t").list_my_reports()
     assert reports == [{"id": "7", "type": "report", "title": "XSS", "state": "new"}]
+
+@respx.mock
+def test_get_weaknesses_hits_endpoint_and_flattens():
+    respx.get(f"{BASE}/hackers/programs/acme/weaknesses").mock(return_value=httpx.Response(
+        200, json={"data": [{"id": "3", "type": "weakness",
+                             "attributes": {"name": "XSS", "external_id": "CWE-79"}}],
+                   "links": {}}))
+    weaknesses = HackerOneClient("u", "t").get_weaknesses("acme")
+    assert weaknesses == [{"id": "3", "type": "weakness",
+                           "name": "XSS", "external_id": "CWE-79"}]
