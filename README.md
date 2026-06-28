@@ -7,49 +7,71 @@ submit yourself — the server never writes to your account).
 
 ## How it works
 
-You chat in Claude Desktop; it spawns this server as a local subprocess and talks
-to it over stdio using the Model Context Protocol. The server reads your HackerOne
-data through read-only GET calls and hands the results back to Claude to reason over.
+Claude Desktop or Claude Code spawns this server as a local subprocess and talks
+to it over stdio using the Model Context Protocol. Every tool is read-only. The
+server reaches HackerOne over **two separate paths**: your private account data
+through the **authenticated official API**, and public disclosed-report data
+through an **unauthenticated public endpoint** (so your account is never involved
+in those requests).
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Claude Desktop                            │
-│              (you ask: "rank my best programs")                   │
-└───────────────────────────────┬───────────────────────────────---┘
-                                 │  MCP over stdio
-                                 │  (launches: python -m hackerone_mcp)
-                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    hackerone-mcp  (local server)                  │
-│                                                                   │
-│   server.py ── FastMCP tools (list_programs, rank_programs, …)    │
-│      │                                                            │
-│      ├── config.py ◄────────── .env  (H1_ENV_FILE)                │
-│      │                          H1_USERNAME / H1_API_TOKEN         │
-│      │                                                            │
-│      ├── tools.py ── orchestrates a request:                      │
-│      │     │                                                       │
-│      │     ├── cache.py ........ disk cache (1h TTL) — hit? return │
-│      │     │                                                       │
-│      │     ├── client.py ....... httpx + HTTP Basic auth ──────┐   │
-│      │     │                     (GET only, retries on 429)    │   │
-│      │     │                                                   │   │
-│      │     └── analysis.py ..... rank / search / summarize     │   │
-│      │                           (pure functions, no I/O)      │   │
-│      └──────────────────────────────────────────────────────--│---┘
-                                                                 │
-                                              read-only GET (HTTPS)
+   ┌──────────────────┐        ┌──────────────────┐
+   │  Claude Desktop  │        │   Claude Code    │
+   └────────┬─────────┘        └────────┬─────────┘
+            └───────────┬───────────────┘
+                        │  MCP over stdio
+                        │  (launches: python -m hackerone_mcp)
+                        ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                     hackerone-mcp  (local server)                     │
+│                                                                       │
+│  server.py ── FastMCP tools                                           │
+│     │           programs · scopes · count/filter · rank · weaknesses  │
+│     │           my_reports · earnings · draft_report · raw_get        │
+│     │           search_disclosed_reports · list_cwe_types · directory │
+│     │                                                                 │
+│     ├── config.py ◄──────── .env  (H1_ENV_FILE: H1_USERNAME / TOKEN)  │
+│     │                                                                 │
+│     └── tools.py ── orchestrates each request                         │
+│            │                                                          │
+│            ├── cache.py ......... disk cache (1h TTL) — hit? return   │
+│            │                                                          │
+│            ├── analysis.py ...... rank / filter / summarize ┐         │
+│            ├── hacktivity.py .... build query / project      │ pure   │
+│            │                       (no I/O)                  ┘ funcs   │
+│            │                                                          │
+│            ├── client.py ........ httpx + HTTP Basic auth ─────────┐  │
+│            │                       (GET only, 429 retry)           │  │
+│            └── graphql_client.py  httpx POST, NO auth ──────────┐  │  │
+│                                    (read queries only)          │  │  │
+└────────────────────────────────────────────────────────────---│--│--┘
+                                                                 │  │
+                    authenticated, read-only GET (HTTPS) ────────┼──┘
+                    your account data                            │
                                                                  ▼
-                                          ┌───────────────────────────┐
-                                          │   api.hackerone.com/v1     │
-                                          │   /hackers/programs …      │
-                                          └───────────────────────────┘
+                                          ┌──────────────────────────────┐
+                                          │     api.hackerone.com/v1      │
+                                          │     /hackers/programs …       │
+                                          └──────────────────────────────┘
+                    unauthenticated, read-only POST (HTTPS)
+                    public disclosed reports                     │
+                                                                 ▼
+                                          ┌──────────────────────────────┐
+                                          │    hackerone.com/graphql      │
+                                          │    (public hacktivity)        │
+                                          └──────────────────────────────┘
 ```
 
-**Flow:** Claude calls a tool → `tools.py` checks `cache.py` → on a miss,
-`client.py` makes a read-only GET to HackerOne with your token → `analysis.py`
-ranks/summarizes → the result goes back up to Claude, which explains it to you.
-The token never leaves your machine except as the Basic-auth header to HackerOne.
+**Two flows, one pattern:** Claude calls a tool → `tools.py` checks `cache.py` →
+on a miss it hits the right backend → a pure function (`analysis.py` /
+`hacktivity.py`) shapes the result → it goes back up to Claude.
+
+- **Account path** (your programs, scopes, reports, earnings): `client.py` makes
+  an authenticated read-only **GET** to `api.hackerone.com/v1`. Your token never
+  leaves your machine except as the Basic-auth header.
+- **Public path** (disclosed-report / CWE / directory search): `graphql_client.py`
+  makes an **unauthenticated** read-only **POST** to `hackerone.com/graphql` — no
+  token or cookie is ever attached, so these requests carry no account risk.
 
 ## Requirements
 - Python 3.10+ (tested on 3.13)
