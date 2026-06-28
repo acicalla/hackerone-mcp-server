@@ -26,9 +26,21 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
     mcp = FastMCP("hackerone")
 
     @mcp.tool()
-    def list_programs(refresh: bool = False):
-        """List all HackerOne programs your account can access."""
-        return _safe(lambda: tools.list_programs_logic(client, cache, refresh))
+    def list_programs(refresh: bool = False, compact: bool = False):
+        """List all HackerOne programs your account can access.
+
+        The full list is large; pass `compact=true` to get just
+        handle/name/offers_bounties/submission_state/state per program, which
+        stays well under the response size limit. For just totals, use
+        `count_programs` instead."""
+        return _safe(lambda: tools.list_programs_logic(client, cache, refresh, compact))
+
+    @mcp.tool()
+    def count_programs(refresh: bool = False):
+        """Count programs without listing them: total, bounty programs, VDPs
+        (offers_bounties=false), and a breakdown by submission_state. One cheap
+        API call, tiny response — use this for 'how many ...' questions."""
+        return _safe(lambda: tools.count_programs_logic(client, cache, refresh))
 
     @mcp.tool()
     def get_program(handle: str):

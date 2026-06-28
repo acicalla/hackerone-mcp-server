@@ -36,6 +36,25 @@ def test_list_programs_logic_uses_cache():
     tools.list_programs_logic(client, cache)
     assert client.calls.count("list_programs") == 1
 
+def test_count_programs_logic_returns_counts():
+    client = FakeClient(programs=[
+        {"handle": "a", "offers_bounties": True, "submission_state": "open"},
+        {"handle": "b", "offers_bounties": False, "submission_state": "paused"},
+    ])
+    out = tools.count_programs_logic(client, FakeCache())
+    assert out["total"] == 2
+    assert out["bounty_programs"] == 1
+    assert out["vdp_programs"] == 1
+
+def test_list_programs_logic_compact_projects_fields():
+    client = FakeClient(programs=[
+        {"handle": "a", "name": "A", "offers_bounties": True,
+         "submission_state": "open", "state": "public_mode", "policy": "BIG"},
+    ])
+    out = tools.list_programs_logic(client, FakeCache(), compact=True)
+    assert out == [{"handle": "a", "name": "A", "offers_bounties": True,
+                    "submission_state": "open", "state": "public_mode"}]
+
 def test_program_scopes_logic_summarizes():
     scopes = [{"asset_type": "URL", "asset_identifier": "a.com",
                "eligible_for_submission": True, "eligible_for_bounty": True}]

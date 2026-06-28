@@ -4,8 +4,15 @@ from . import analysis
 from .client import HackerOneError
 
 
-def list_programs_logic(client, cache, refresh: bool = False) -> list:
-    return cache.get_or_compute("programs", client.list_programs, refresh=refresh)
+def list_programs_logic(client, cache, refresh: bool = False,
+                        compact: bool = False) -> list:
+    programs = cache.get_or_compute("programs", client.list_programs, refresh=refresh)
+    return analysis.compact_programs(programs) if compact else programs
+
+
+def count_programs_logic(client, cache, refresh: bool = False) -> dict:
+    programs = cache.get_or_compute("programs", client.list_programs, refresh=refresh)
+    return analysis.summarize_programs(programs)
 
 
 def get_program_logic(client, handle: str) -> dict:

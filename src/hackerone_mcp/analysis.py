@@ -2,6 +2,34 @@ from typing import Optional
 
 SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1, "none": 0}
 
+# Small fields kept for a compact program listing (drops the large `policy` blob
+# so the full list fits well under the MCP response size cap).
+COMPACT_PROGRAM_FIELDS = (
+    "handle", "name", "offers_bounties", "submission_state", "state",
+)
+
+
+def summarize_programs(programs: list) -> dict:
+    """Aggregate counts over the program list — a tiny payload that answers
+    'how many programs / VDPs / bounty programs' without dumping every record."""
+    total = len(programs)
+    bounty = sum(1 for p in programs if p.get("offers_bounties"))
+    by_submission_state: dict = {}
+    for p in programs:
+        st = p.get("submission_state") or "unknown"
+        by_submission_state[st] = by_submission_state.get(st, 0) + 1
+    return {
+        "total": total,
+        "bounty_programs": bounty,
+        "vdp_programs": total - bounty,
+        "by_submission_state": by_submission_state,
+    }
+
+
+def compact_programs(programs: list) -> list:
+    """Project each program down to a few small fields for listing."""
+    return [{f: p.get(f) for f in COMPACT_PROGRAM_FIELDS} for p in programs]
+
 
 def summarize_scope(scopes: list) -> dict:
     in_scope = [s for s in scopes if s.get("eligible_for_submission")]

@@ -1,7 +1,32 @@
 # tests/test_analysis.py
 from hackerone_mcp.analysis import (
     summarize_scope, search_scopes, rank_programs, format_report,
+    summarize_programs, compact_programs,
 )
+
+PROGRAMS = [
+    {"handle": "a", "name": "A", "offers_bounties": True, "submission_state": "open",
+     "state": "public_mode", "policy": "x" * 5000},
+    {"handle": "b", "name": "B", "offers_bounties": False, "submission_state": "open",
+     "state": "public_mode", "policy": "y" * 5000},
+    {"handle": "c", "name": "C", "offers_bounties": False, "submission_state": "paused",
+     "state": "public_mode", "policy": "z" * 5000},
+]
+
+
+def test_summarize_programs_counts_vdps():
+    s = summarize_programs(PROGRAMS)
+    assert s["total"] == 3
+    assert s["bounty_programs"] == 1
+    assert s["vdp_programs"] == 2
+    assert s["by_submission_state"] == {"open": 2, "paused": 1}
+
+
+def test_compact_programs_drops_policy():
+    compact = compact_programs(PROGRAMS)
+    assert compact[0] == {"handle": "a", "name": "A", "offers_bounties": True,
+                          "submission_state": "open", "state": "public_mode"}
+    assert all("policy" not in p for p in compact)
 
 SCOPES = [
     {"asset_type": "URL", "asset_identifier": "app.acme.com",

@@ -106,7 +106,10 @@ claude mcp add hackerone --env H1_USERNAME=your_username --env H1_API_TOKEN=your
 Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
 
 ## Tools
-- `list_programs` — programs your account can access
+- `list_programs` — programs your account can access (`compact=true` for a small
+  handle/name/bounty/state listing; the full list is several MB)
+- `count_programs` — totals only: program count, bounty programs, VDPs, and a
+  submission-state breakdown (use this for "how many ..." questions)
 - `get_program` — full policy/details for a handle
 - `get_program_scopes` — structured scopes, summarized in/out of scope
 - `search_scopes` — search assets across your programs (`limit` for a quick scan)
