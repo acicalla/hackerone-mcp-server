@@ -121,6 +121,9 @@ Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
 - `get_report` — read a report by id
 - `draft_report` — format a report in markdown (you submit it yourself)
 - `raw_get` — authenticated read-only GET against any v1 API path
+- `search_disclosed_reports` — search PUBLIC disclosed reports by keyword / severity / CWE / CVE / program
+- `list_cwe_types` — valid CWE names for the `cwe` filter
+- `search_directory` — search the public program directory by name
 
 > **Note:** `search_scopes` and `rank_programs` scan every program you can access
 > (one API call per program on a cold cache — potentially hundreds). Results are
@@ -130,8 +133,22 @@ Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
 ## Security
 Your API token is stored in plaintext in the client config file. Protect that
 file (restrict permissions), use a narrow-scope token, and revoke/rotate it from
-HackerOne if it is ever exposed. This server makes **only GET requests** — it
-cannot submit, edit, or delete anything on your account.
+HackerOne if it is ever exposed. This server makes **only read-only requests**
+(authenticated GETs to the official API, plus unauthenticated read-only GraphQL
+POSTs to the public hacktivity endpoint) — it cannot submit, edit, or delete
+anything on your account.
+
+## Public hacktivity search (Part 2)
+
+`search_disclosed_reports`, `list_cwe_types`, and `search_directory` read
+HackerOne's **public** disclosed-report data through its undocumented GraphQL
+endpoint, **unauthenticated** — no token or cookie is sent, so these calls carry
+no risk to your account. They are read-only (the server never sends mutations).
+
+Because the endpoint is undocumented, the baked-in queries can break if HackerOne
+changes its schema. The exact queries were captured on 2026-06-28 and saved to
+`docs/superpowers/reference/hackerone-graphql-captures-2026-06-28.json`; re-capture
+from a browser and update `graphql_client.py` if a hacktivity tool stops working.
 
 ## Development
 ```bash

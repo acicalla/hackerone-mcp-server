@@ -12,6 +12,23 @@ class FakeCache:
         return self.store[key]
 
 
+class FakeGQL:
+    def __init__(self, search=None, cwe=None, directory=None):
+        self._search = search or {"total_count": 0, "nodes": []}
+        self._cwe = cwe or []
+        self._directory = directory or []
+        self.calls = []
+    def search_hacktivity(self, query_string, size=25, from_=0, sort=None):
+        self.calls.append(("search", query_string, size, from_))
+        return self._search
+    def list_cwe_types(self):
+        self.calls.append("cwe")
+        return self._cwe
+    def search_directory(self, term=""):
+        self.calls.append(("dir", term))
+        return self._directory
+
+
 class FakeClient:
     def __init__(self, programs=None, scopes=None, reports=None):
         self._programs = programs or []
@@ -145,3 +162,38 @@ def test_list_my_reports_logic_compacts():
     assert out == [{"id": "1", "title": "XSS", "state": "new",
                     "created_at": None, "triaged_at": None,
                     "closed_at": None, "disclosed_at": None}]
+
+
+def test_search_disclosed_reports_logic_builds_query_and_compacts():
+    node = {"severity_rating": "critical", "cwe": "XSS", "cve_ids": [],
+            "report": {"title": "T", "url": "U"}, "team": {"handle": "curl"}}
+    gql = FakeGQL(search={"total_count": 1, "nodes": [node]})
+    out = tools.search_disclosed_reports_logic(gql, FakeCache(), severity="critical",
+                                               program="curl")
+    assert out["total_count"] == 1
+    assert out["results"][0]["title"] == "T"
+    assert out["results"][0]["program"] == "curl"
+    # query string passed to the client includes both filters
+    assert gql.calls[0][1] == "disclosed:true AND severity_rating:critical AND team:curl"
+
+
+def test_search_disclosed_reports_logic_clamps_size():
+    gql = FakeGQL()
+    tools.search_disclosed_reports_logic(gql, FakeCache(), size=9999)
+    assert gql.calls[0][2] == 100  # clamped to max
+    gql2 = FakeGQL()
+    tools.search_disclosed_reports_logic(gql2, FakeCache(), size=0)
+    assert gql2.calls[0][2] == 1  # clamped to min
+
+
+def test_list_cwe_types_logic_projects_name_and_id():
+    gql = FakeGQL(cwe=[{"name": "XSS", "external_id": "cwe-79", "extra": "drop"}])
+    out = tools.list_cwe_types_logic(gql, FakeCache())
+    assert out == [{"name": "XSS", "external_id": "cwe-79"}]
+
+
+def test_search_directory_logic_returns_nodes():
+    gql = FakeGQL(directory=[{"name": "Curl", "handle": "curl"}])
+    out = tools.search_directory_logic(gql, FakeCache(), term="cur")
+    assert out == [{"name": "Curl", "handle": "curl"}]
+    assert gql.calls[0] == ("dir", "cur")

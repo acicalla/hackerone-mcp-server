@@ -1,6 +1,7 @@
 from typing import Optional
 
 from . import analysis
+from . import hacktivity
 from .client import HackerOneError
 
 
@@ -26,6 +27,30 @@ def filter_programs_logic(client, cache, offers_bounties=None,
 
 def list_my_reports_logic(client) -> list:
     return analysis.compact_reports(client.list_my_reports())
+
+
+def search_disclosed_reports_logic(gql, cache, query=None, severity=None, cwe=None,
+                                   cve=None, program=None, size: int = 25,
+                                   from_: int = 0, refresh: bool = False) -> dict:
+    query_string = hacktivity.build_query_string(
+        query=query, severity=severity, cwe=cwe, cve=cve, program=program)
+    size = max(1, min(int(size), 100))
+    key = f"hacktivity:{query_string}:{from_}:{size}"
+    result = cache.get_or_compute(
+        key, lambda: gql.search_hacktivity(query_string, size=size, from_=from_),
+        refresh=refresh)
+    return {"total_count": result.get("total_count"),
+            "results": hacktivity.compact_hacktivity(result.get("nodes") or [])}
+
+
+def list_cwe_types_logic(gql, cache, refresh: bool = False) -> list:
+    nodes = cache.get_or_compute("cwe_types", gql.list_cwe_types, refresh=refresh)
+    return [{"name": n.get("name"), "external_id": n.get("external_id")} for n in nodes]
+
+
+def search_directory_logic(gql, cache, term: str = "", refresh: bool = False) -> list:
+    return cache.get_or_compute(
+        f"directory:{term}", lambda: gql.search_directory(term), refresh=refresh)
 
 
 def get_program_logic(client, handle: str) -> dict:
