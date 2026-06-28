@@ -112,6 +112,9 @@ Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
   submission-state breakdown (use this for "how many ..." questions)
 - `get_program` — full policy/details for a handle
 - `get_program_scopes` — structured scopes, summarized in/out of scope
+- `get_program_weaknesses` — the CWE/weakness types a program tracks
+- `filter_programs` — compact list filtered by offers_bounties / submission_state / bookmarked (e.g. all VDPs)
+- `list_my_reports` — your own submitted reports (compact; use `get_report` for full detail)
 - `search_scopes` — search assets across your programs (`limit` for a quick scan)
 - `rank_programs` — rank programs for hunting (bounties, scope, severity; `limit` for a quick scan)
 - `get_balance`, `list_earnings` — your payments
