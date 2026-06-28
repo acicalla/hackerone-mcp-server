@@ -31,13 +31,18 @@ def list_my_reports_logic(client) -> list:
 
 def search_disclosed_reports_logic(gql, cache, query=None, severity=None, cwe=None,
                                    cve=None, program=None, size: int = 25,
-                                   from_: int = 0, refresh: bool = False) -> dict:
+                                   from_: int = 0, refresh: bool = False,
+                                   sort=None, since=None, until=None) -> dict:
     query_string = hacktivity.build_query_string(
-        query=query, severity=severity, cwe=cwe, cve=cve, program=program)
+        query=query, severity=severity, cwe=cwe, cve=cve, program=program,
+        since=since, until=until)
+    sort_obj = hacktivity.choose_sort(sort, has_query=bool(query))
     size = max(1, min(int(size), 100))
-    key = f"hacktivity:{query_string}:{from_}:{size}"
+    key = f"hacktivity:{query_string}:{from_}:{size}:{sort_obj['field']}"
     result = cache.get_or_compute(
-        key, lambda: gql.search_hacktivity(query_string, size=size, from_=from_),
+        key,
+        lambda: gql.search_hacktivity(query_string, size=size, from_=from_,
+                                      sort=sort_obj),
         refresh=refresh)
     return {"total_count": result.get("total_count"),
             "results": hacktivity.compact_hacktivity(result.get("nodes") or [])}

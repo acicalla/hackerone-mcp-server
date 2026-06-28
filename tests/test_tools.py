@@ -20,6 +20,7 @@ class FakeGQL:
         self.calls = []
     def search_hacktivity(self, query_string, size=25, from_=0, sort=None):
         self.calls.append(("search", query_string, size, from_))
+        self.last_sort = sort
         return self._search
     def list_cwe_types(self):
         self.calls.append("cwe")
@@ -197,3 +198,39 @@ def test_search_directory_logic_returns_nodes():
     out = tools.search_directory_logic(gql, FakeCache(), term="cur")
     assert out == [{"name": "Curl", "handle": "curl"}]
     assert gql.calls[0] == ("dir", "cur")
+
+
+def test_search_disclosed_reports_logic_defaults_to_relevance_for_freetext():
+    gql = FakeGQL()
+    tools.search_disclosed_reports_logic(gql, FakeCache(), query="idor")
+    assert gql.last_sort == {"field": "_score", "direction": "DESC"}
+
+
+def test_search_disclosed_reports_logic_defaults_to_recent_without_query():
+    gql = FakeGQL()
+    tools.search_disclosed_reports_logic(gql, FakeCache(), severity="critical")
+    assert gql.last_sort == {"field": "latest_disclosable_activity_at",
+                             "direction": "DESC"}
+
+
+def test_search_disclosed_reports_logic_explicit_recent_overrides():
+    gql = FakeGQL()
+    tools.search_disclosed_reports_logic(gql, FakeCache(), query="idor", sort="recent")
+    assert gql.last_sort == {"field": "latest_disclosable_activity_at",
+                             "direction": "DESC"}
+
+
+def test_search_disclosed_reports_logic_passes_date_range_into_query():
+    gql = FakeGQL()
+    tools.search_disclosed_reports_logic(gql, FakeCache(), since="2025-01-01")
+    # calls[0] = ("search", query_string, size, from_)
+    assert "latest_disclosable_activity_at:[2025-01-01 TO *]" in gql.calls[0][1]
+
+
+def test_search_disclosed_reports_logic_caches_distinct_sorts_separately():
+    gql = FakeGQL()
+    cache = FakeCache()
+    tools.search_disclosed_reports_logic(gql, cache, query="idor", sort="relevance")
+    tools.search_disclosed_reports_logic(gql, cache, query="idor", sort="recent")
+    # different sorts must not collide on one cache entry → two backend calls
+    assert sum(1 for c in gql.calls if c[0] == "search") == 2
