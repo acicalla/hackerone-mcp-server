@@ -55,6 +55,9 @@ TEAMS_QUERY = """query GetTeamsQuery($team_search: String, $after: String) {
 class HackerOneGraphQLClient:
     def __init__(self, url: str = GRAPHQL_URL, http_client: Optional[httpx.Client] = None):
         self._url = url
+        # Deliberately UNAUTHENTICATED: no auth=, Authorization, or cookie is ever
+        # set — these are public reads, so no credential touches this endpoint and
+        # the user's account is never at risk. Do not add credentials here.
         self._client = http_client or httpx.Client(
             timeout=40.0,
             headers={"Accept": "application/json", "Content-Type": "application/json",

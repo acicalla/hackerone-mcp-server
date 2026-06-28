@@ -133,8 +133,10 @@ Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
 ## Security
 Your API token is stored in plaintext in the client config file. Protect that
 file (restrict permissions), use a narrow-scope token, and revoke/rotate it from
-HackerOne if it is ever exposed. This server makes **only GET requests** — it
-cannot submit, edit, or delete anything on your account.
+HackerOne if it is ever exposed. This server makes **only read-only requests**
+(authenticated GETs to the official API, plus unauthenticated read-only GraphQL
+POSTs to the public hacktivity endpoint) — it cannot submit, edit, or delete
+anything on your account.
 
 ## Public hacktivity search (Part 2)
 

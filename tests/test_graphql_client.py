@@ -61,3 +61,29 @@ def test_graphql_errors_raise_when_no_data():
     with pytest.raises(HackerOneError) as e:
         HackerOneGraphQLClient().list_cwe_types()
     assert "bad field" in e.value.message
+
+
+@respx.mock
+def test_request_carries_no_credentials():
+    route = respx.post(GRAPHQL_URL).mock(return_value=httpx.Response(200, json={
+        "data": {"search": {"total_count": 0, "nodes": []}}}))
+    HackerOneGraphQLClient().search_hacktivity("disclosed:true")
+    request = route.calls.last.request
+    assert "authorization" not in request.headers
+    assert "cookie" not in request.headers
+
+
+@respx.mock
+def test_429_raises_hackerone_error():
+    respx.post(GRAPHQL_URL).mock(return_value=httpx.Response(429, text="Too Many Requests"))
+    with pytest.raises(HackerOneError) as e:
+        HackerOneGraphQLClient().search_hacktivity("disclosed:true")
+    assert e.value.status == 429
+
+
+@respx.mock
+def test_network_error_raises_hackerone_error():
+    respx.post(GRAPHQL_URL).mock(side_effect=httpx.ConnectError("boom"))
+    with pytest.raises(HackerOneError) as e:
+        HackerOneGraphQLClient().search_hacktivity("disclosed:true")
+    assert e.value.status is None
