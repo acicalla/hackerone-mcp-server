@@ -31,6 +31,33 @@ def compact_programs(programs: list) -> list:
     return [{f: p.get(f) for f in COMPACT_PROGRAM_FIELDS} for p in programs]
 
 
+COMPACT_REPORT_FIELDS = (
+    "id", "title", "state", "created_at", "triaged_at", "closed_at", "disclosed_at",
+)
+
+
+def filter_programs(programs: list, offers_bounties=None,
+                    submission_state=None, bookmarked=None) -> list:
+    """Return a compact listing of programs matching every non-None filter.
+    A None filter is ignored."""
+    filters = (
+        ("offers_bounties", offers_bounties),
+        ("submission_state", submission_state),
+        ("bookmarked", bookmarked),
+    )
+    matched = []
+    for p in programs:
+        if all(value is None or p.get(field) == value
+               for field, value in filters):
+            matched.append(p)
+    return compact_programs(matched)
+
+
+def compact_reports(reports: list) -> list:
+    """Project each (flattened) report dict to a few summary fields."""
+    return [{f: r.get(f) for f in COMPACT_REPORT_FIELDS} for r in reports]
+
+
 def summarize_scope(scopes: list) -> dict:
     in_scope = [s for s in scopes if s.get("eligible_for_submission")]
     out_of_scope = [s for s in scopes if not s.get("eligible_for_submission")]

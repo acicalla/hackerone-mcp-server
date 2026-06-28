@@ -1,7 +1,7 @@
 # tests/test_analysis.py
 from hackerone_mcp.analysis import (
     summarize_scope, search_scopes, rank_programs, format_report,
-    summarize_programs, compact_programs,
+    summarize_programs, compact_programs, filter_programs, compact_reports,
 )
 
 PROGRAMS = [
@@ -94,3 +94,53 @@ def test_format_report_contains_sections():
     assert "# XSS" in md
     assert "## Steps to Reproduce" in md
     assert "account takeover" in md
+
+
+def test_filter_programs_offers_bounties_false_returns_vdps():
+    programs = [
+        {"handle": "a", "name": "A", "offers_bounties": True,
+         "submission_state": "open", "state": "public_mode"},
+        {"handle": "b", "name": "B", "offers_bounties": False,
+         "submission_state": "open", "state": "public_mode"},
+    ]
+    out = filter_programs(programs, offers_bounties=False)
+    assert [p["handle"] for p in out] == ["b"]
+    assert "policy" not in out[0]  # compact projection
+
+
+def test_filter_programs_combined_filters():
+    programs = [
+        {"handle": "a", "offers_bounties": False, "submission_state": "open"},
+        {"handle": "b", "offers_bounties": False, "submission_state": "paused"},
+        {"handle": "c", "offers_bounties": True, "submission_state": "open"},
+    ]
+    out = filter_programs(programs, offers_bounties=False, submission_state="open")
+    assert [p["handle"] for p in out] == ["a"]
+
+
+def test_filter_programs_no_filters_returns_all_compact():
+    programs = [{"handle": "a", "name": "A", "offers_bounties": True,
+                 "submission_state": "open", "state": "public_mode", "policy": "X"}]
+    out = filter_programs(programs)
+    assert len(out) == 1
+    assert "policy" not in out[0]
+
+
+def test_filter_programs_bookmarked():
+    programs = [
+        {"handle": "a", "bookmarked": True}, {"handle": "b", "bookmarked": False},
+    ]
+    out = filter_programs(programs, bookmarked=True)
+    assert [p["handle"] for p in out] == ["a"]
+
+
+def test_compact_reports_projects_fields():
+    reports = [{"id": "1", "type": "report", "title": "XSS", "state": "triaged",
+                "created_at": "2024-01-01", "triaged_at": "2024-01-02",
+                "closed_at": None, "disclosed_at": None,
+                "vulnerability_information": "HUGE BLOB"}]
+    out = compact_reports(reports)
+    assert out == [{"id": "1", "title": "XSS", "state": "triaged",
+                    "created_at": "2024-01-01", "triaged_at": "2024-01-02",
+                    "closed_at": None, "disclosed_at": None}]
+    assert "vulnerability_information" not in out[0]
