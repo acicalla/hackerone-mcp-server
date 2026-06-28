@@ -92,3 +92,12 @@ def test_network_error_raises_hackerone_error():
     with pytest.raises(HackerOneError) as e:
         HackerOneClient("u", "t").list_programs()
     assert e.value.status is None
+
+@respx.mock
+def test_list_my_reports_hits_endpoint_and_flattens():
+    respx.get(f"{BASE}/hackers/me/reports").mock(return_value=httpx.Response(
+        200, json={"data": [{"id": "7", "type": "report",
+                             "attributes": {"title": "XSS", "state": "new"}}],
+                   "links": {}}))
+    reports = HackerOneClient("u", "t").list_my_reports()
+    assert reports == [{"id": "7", "type": "report", "title": "XSS", "state": "new"}]
