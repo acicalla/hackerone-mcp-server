@@ -85,14 +85,21 @@ def build_server(config=None, client=None, cache=None, gql=None) -> FastMCP:
                                  cve: Optional[str] = None,
                                  program: Optional[str] = None,
                                  size: int = 25, from_: int = 0,
+                                 sort: Optional[str] = None,
+                                 since: Optional[str] = None,
+                                 until: Optional[str] = None,
                                  refresh: bool = False):
         """Search HackerOne's PUBLIC disclosed reports (hacktivity). Filters:
         free-text `query`; `severity` (critical/high/medium/low); `cwe`
         (vuln-class name, e.g. "Cross-site Scripting (XSS)"); `cve`
-        (e.g. CVE-2024-1234); `program` (a team handle, e.g. "curl"). Use
-        `size`/`from_` to page. Returns {total_count, results[...]}."""
+        (e.g. CVE-2024-1234); `program` (a team handle, e.g. "curl").
+        `sort` is "relevance" or "recent" (default: relevance when a free-text
+        `query` is given, else recent). `since`/`until` bound results by
+        disclosable-activity date as YYYY-MM-DD. Use `size`/`from_` to page.
+        Returns {total_count, results[...]}."""
         return _safe(lambda: tools.search_disclosed_reports_logic(
-            gql, cache, query, severity, cwe, cve, program, size, from_, refresh))
+            gql, cache, query, severity, cwe, cve, program, size, from_, refresh,
+            sort, since, until))
 
     @mcp.tool()
     def list_cwe_types(refresh: bool = False):
