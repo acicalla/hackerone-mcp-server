@@ -22,7 +22,7 @@ in those requests).
                         │  MCP over stdio
                         │  (launches: python -m hackerone_mcp)
                         ▼
-┌─────────────────────────────────────────────────────────────────────┐
+┌─────────────────────────────────────────────────────────────────────  ┐
 │                     hackerone-mcp  (local server)                     │
 │                                                                       │
 │  server.py ── FastMCP tools                                           │
@@ -37,28 +37,28 @@ in those requests).
 │            ├── cache.py ......... disk cache (1h TTL) — hit? return   │
 │            │                                                          │
 │            ├── analysis.py ...... rank / filter / summarize ┐         │
-│            ├── hacktivity.py .... build query / project      │ pure   │
-│            │                       (no I/O)                  ┘ funcs   │
+│            ├── hacktivity.py .... build query / project     │ pure    │
+│            │                       (no I/O)                 ┘ funcs   │
 │            │                                                          │
 │            ├── client.py ........ httpx + HTTP Basic auth ─────────┐  │
 │            │                       (GET only, 429 retry)           │  │
 │            └── graphql_client.py  httpx POST, NO auth ──────────┐  │  │
 │                                    (read queries only)          │  │  │
-└────────────────────────────────────────────────────────────---│--│--┘
-                                                                 │  │
-                    authenticated, read-only GET (HTTPS) ────────┼──┘
-                    your account data                            │
-                                                                 ▼
+└────────────────────────────────────────────────────────────-----│--│--┘
+                                                                  │  │
+                    authenticated, read-only GET (HTTPS)  ────────┼──┘
+                    your account data                             │
+                                                                  ▼
                                           ┌──────────────────────────────┐
-                                          │     api.hackerone.com/v1      │
-                                          │     /hackers/programs …       │
+                                          │     api.hackerone.com/v1     │
+                                          │     /hackers/programs …      │
                                           └──────────────────────────────┘
                     unauthenticated, read-only POST (HTTPS)
                     public disclosed reports                     │
                                                                  ▼
                                           ┌──────────────────────────────┐
-                                          │    hackerone.com/graphql      │
-                                          │    (public hacktivity)        │
+                                          │    hackerone.com/graphql     │
+                                          │    (public hacktivity)       │
                                           └──────────────────────────────┘
 ```
 
@@ -143,7 +143,7 @@ Or add an `.mcp.json` entry with the same `command`/`args`/`env`.
 - `get_report` — read a report by id
 - `draft_report` — format a report in markdown (you submit it yourself)
 - `raw_get` — authenticated read-only GET against any v1 API path
-- `search_disclosed_reports` — search PUBLIC disclosed reports by keyword / severity / CWE / CVE / program
+- `search_disclosed_reports` — search PUBLIC disclosed reports by keyword / severity / CWE / CVE / program; `sort` ("relevance"/"recent", default relevance for keyword searches) and `since`/`until` (YYYY-MM-DD) date bounds
 - `list_cwe_types` — valid CWE names for the `cwe` filter
 - `search_directory` — search the public program directory by name
 
