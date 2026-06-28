@@ -32,7 +32,10 @@ def test_check_auth_success(tmp_path, monkeypatch, capsys):
     assert rc == 0
     assert "OK" in capsys.readouterr().out
 
-def test_check_auth_missing_config(monkeypatch, capsys):
+def test_check_auth_missing_config(tmp_path, monkeypatch, capsys):
+    # Isolate from any real .env: run in an empty dir with no H1_ENV_FILE.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("H1_ENV_FILE", raising=False)
     monkeypatch.delenv("H1_USERNAME", raising=False)
     monkeypatch.delenv("H1_API_TOKEN", raising=False)
     rc = main(["--check-auth"])

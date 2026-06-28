@@ -16,7 +16,30 @@ class Config:
     cache_ttl: int
 
 
+def _load_env_file(path: Path, target: dict) -> None:
+    """Load KEY=VALUE lines from a .env file into `target`, without overriding
+    values already present (real environment variables win over the file)."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key and key not in target:
+            target[key] = value.strip()
+
+
 def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
+    if env is None:
+        # Production path: optionally hydrate from a .env file so the API token
+        # lives in one gitignored place instead of every client config.
+        env_file = os.environ.get("H1_ENV_FILE")
+        path = Path(env_file) if env_file else Path.cwd() / ".env"
+        _load_env_file(path, os.environ)
     env = env if env is not None else os.environ
     username = env.get("H1_USERNAME")
     api_token = env.get("H1_API_TOKEN")
