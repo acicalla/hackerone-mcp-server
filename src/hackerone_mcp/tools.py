@@ -15,6 +15,19 @@ def count_programs_logic(client, cache, refresh: bool = False) -> dict:
     return analysis.summarize_programs(programs)
 
 
+def filter_programs_logic(client, cache, offers_bounties=None,
+                          submission_state=None, bookmarked=None,
+                          refresh: bool = False) -> list:
+    programs = cache.get_or_compute("programs", client.list_programs, refresh=refresh)
+    return analysis.filter_programs(
+        programs, offers_bounties=offers_bounties,
+        submission_state=submission_state, bookmarked=bookmarked)
+
+
+def list_my_reports_logic(client) -> list:
+    return analysis.compact_reports(client.list_my_reports())
+
+
 def get_program_logic(client, handle: str) -> dict:
     return client.get_program(handle)
 

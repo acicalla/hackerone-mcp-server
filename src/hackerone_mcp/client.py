@@ -122,5 +122,8 @@ class HackerOneClient:
     def get_report(self, report_id) -> Any:
         return self.get_resource(f"hackers/reports/{report_id}")
 
+    def list_my_reports(self) -> list:
+        return self.get_collection("hackers/me/reports")
+
     def close(self) -> None:
         self._client.close()

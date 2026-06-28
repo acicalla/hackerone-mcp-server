@@ -13,9 +13,10 @@ class FakeCache:
 
 
 class FakeClient:
-    def __init__(self, programs=None, scopes=None):
+    def __init__(self, programs=None, scopes=None, reports=None):
         self._programs = programs or []
         self._scopes = scopes or {}
+        self._reports = reports or []
         self.calls = []
     def list_programs(self):
         self.calls.append("list_programs")
@@ -25,6 +26,9 @@ class FakeClient:
         return self._scopes.get(handle, [])
     def get_program(self, handle):
         return {"handle": handle, "name": "X"}
+    def list_my_reports(self):
+        self.calls.append("list_my_reports")
+        return self._reports
     def get(self, path, params=None):
         return {"path": path, "params": params}
 
@@ -117,3 +121,27 @@ def test_raw_get_logic_rejects_full_url():
 def test_raw_get_logic_passes_relative_path():
     out = tools.raw_get_logic(FakeClient(), "hackers/programs")
     assert out["path"] == "hackers/programs"
+
+def test_filter_programs_logic_returns_vdps():
+    client = FakeClient(programs=[
+        {"handle": "a", "offers_bounties": True, "submission_state": "open"},
+        {"handle": "b", "offers_bounties": False, "submission_state": "open"},
+    ])
+    out = tools.filter_programs_logic(client, FakeCache(), offers_bounties=False)
+    assert [p["handle"] for p in out] == ["b"]
+
+def test_filter_programs_logic_uses_cached_programs():
+    client = FakeClient(programs=[{"handle": "a", "offers_bounties": True}])
+    cache = FakeCache()
+    tools.filter_programs_logic(client, cache)
+    tools.filter_programs_logic(client, cache)
+    assert client.calls.count("list_programs") == 1
+
+def test_list_my_reports_logic_compacts():
+    client = FakeClient(reports=[
+        {"id": "1", "type": "report", "title": "XSS", "state": "new",
+         "vulnerability_information": "BIG"}])
+    out = tools.list_my_reports_logic(client)
+    assert out == [{"id": "1", "title": "XSS", "state": "new",
+                    "created_at": None, "triaged_at": None,
+                    "closed_at": None, "disclosed_at": None}]

@@ -53,6 +53,30 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
         return _safe(lambda: tools.program_scopes_logic(client, cache, handle, refresh))
 
     @mcp.tool()
+    def get_program_weaknesses(handle: str):
+        """List the weaknesses (CWE types) a program tracks: name,
+        external_id (e.g. CWE-79), and description."""
+        return _safe(lambda: client.get_weaknesses(handle))
+
+    @mcp.tool()
+    def filter_programs(offers_bounties: Optional[bool] = None,
+                        submission_state: Optional[str] = None,
+                        bookmarked: Optional[bool] = None,
+                        refresh: bool = False):
+        """List programs matching filters, compactly. Examples: all VDPs
+        (offers_bounties=false), all bounty programs (offers_bounties=true),
+        only open programs (submission_state="open"), your bookmarked programs
+        (bookmarked=true). Omitted filters are not applied."""
+        return _safe(lambda: tools.filter_programs_logic(
+            client, cache, offers_bounties, submission_state, bookmarked, refresh))
+
+    @mcp.tool()
+    def list_my_reports():
+        """List your own submitted reports (compact: id, title, state, dates).
+        Use get_report(id) for the full detail of one report."""
+        return _safe(lambda: tools.list_my_reports_logic(client))
+
+    @mcp.tool()
     def search_scopes(query: str, asset_type: Optional[str] = None,
                       refresh: bool = False, limit: Optional[int] = None):
         """Search assets across your programs by keyword and optional asset_type.
@@ -95,7 +119,19 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
 
     @mcp.tool()
     def raw_get(path: str, params: Optional[dict] = None):
-        """Authenticated read-only GET against any HackerOne v1 path (e.g. 'hackers/programs')."""
+        """Authenticated read-only GET against any HackerOne v1 path, for reads
+        not covered by a dedicated tool. Pass a RELATIVE path (no host).
+
+        Known read endpoints:
+          hackers/programs
+          hackers/programs/{handle}
+          hackers/programs/{handle}/structured_scopes
+          hackers/programs/{handle}/weaknesses
+          hackers/me/reports
+          hackers/reports/{id}
+          hackers/payments/balance
+          hackers/payments/earnings
+        """
         return _safe(lambda: tools.raw_get_logic(client, path, params))
 
     return mcp
