@@ -38,7 +38,8 @@ def search_disclosed_reports_logic(gql, cache, query=None, severity=None, cwe=No
         since=since, until=until)
     sort_obj = hacktivity.choose_sort(sort, has_query=bool(query))
     size = max(1, min(int(size), 100))
-    key = f"hacktivity:{query_string}:{from_}:{size}:{sort_obj['field']}"
+    key = (f"hacktivity:{query_string}:{from_}:{size}:"
+           f"{sort_obj['field']}:{sort_obj['direction']}")
     result = cache.get_or_compute(
         key,
         lambda: gql.search_hacktivity(query_string, size=size, from_=from_,

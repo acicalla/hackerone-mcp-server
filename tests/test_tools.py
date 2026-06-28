@@ -18,6 +18,7 @@ class FakeGQL:
         self._cwe = cwe or []
         self._directory = directory or []
         self.calls = []
+        self.last_sort = None
     def search_hacktivity(self, query_string, size=25, from_=0, sort=None):
         self.calls.append(("search", query_string, size, from_))
         self.last_sort = sort
