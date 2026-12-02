@@ -217,6 +217,35 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
             refresh, since, until))
 
     @mcp.tool()
+    def get_prior_reports(handle: str, max_items: int = 300,
+                          refresh: bool = False):
+        """What is already known to have been reported on a program: resolved
+        reports listed on hacktivity (including undisclosed ones, which show
+        weakness class, severity and bounty but no details), counts by
+        weakness and severity, and your own reports there. Call it before
+        testing to skip bug classes that are already heavily reported, and
+        before reporting to avoid a duplicate. It cannot show other
+        researchers' open reports; nothing can."""
+        return _safe(lambda: tools.prior_reports_logic(
+            client, cache, handle, max_items, refresh))
+
+    @mcp.tool()
+    def get_new_programs():
+        """The result of the most recent scheduled watch run: programs that
+        newly appeared, reopened or recently launched, and assets newly
+        added to existing programs. New programs and new assets are where
+        unreported bugs are most likely. Returns an error if the watch has
+        not run yet."""
+        def load():
+            path = config.programs_dir / "watch" / "latest.json"
+            data = tools._load_json(path, None)
+            if data is None:
+                raise HackerOneError(
+                    "No watch run found. Run `hackerone-mcp watch` first.")
+            return {"content_notice": tools.UNTRUSTED_NOTICE, **data}
+        return _safe(load)
+
+    @mcp.tool()
     def draft_report(title: str, asset: str, weakness: str,
                      summary: str, steps: str, impact: str):
         """Format a HackerOne-style report in markdown for a person to review
@@ -272,7 +301,62 @@ def _parser() -> argparse.ArgumentParser:
                       help="skip programs synced more recently than this")
     sync.add_argument("--force", action="store_true", help="re-fetch everything")
     sync.add_argument("--limit", type=int, default=None)
+
+    watch = sub.add_parser(
+        "watch",
+        help="report programs and assets that are new since the last run, and "
+             "sync them; meant to be run from cron or a systemd timer")
+    watch.add_argument("--scope-watch", default="all",
+                       choices=["all", "assigned", "none"],
+                       help="which existing programs to check for newly added "
+                            "assets (default all)")
+    watch.add_argument("--new-days", type=float, default=14,
+                       help="also list programs that started accepting "
+                            "reports within this many days")
+    watch.add_argument("--no-sync", action="store_true",
+                       help="do not sync rules for what is new")
+    watch.add_argument("--out", default="", help="folder (default: H1_PROGRAMS_DIR)")
+    watch.add_argument("--quiet", action="store_true",
+                       help="print only when something is new")
     return parser
+
+
+def _notify(webhook: str, text: str) -> None:
+    """Post a summary to a chat webhook (Slack `text` / Discord `content`).
+    Uses a separate client with no HackerOne credentials attached."""
+    import httpx
+    if not webhook.lower().startswith("https://"):
+        raise ValueError("H1_NOTIFY_WEBHOOK must be an https:// URL.")
+    httpx.post(webhook, json={"text": text, "content": text}, timeout=15.0)
+
+
+def _cmd_watch(args) -> int:
+    import os
+    try:
+        config, client, cache = _runtime()
+        report = tools.watch_programs_logic(
+            client, cache, args.out or config.programs_dir,
+            scope_watch=args.scope_watch, new_days=args.new_days,
+            sync_new=not args.no_sync,
+            progress=lambda message: print(message, file=sys.stderr, flush=True))
+    except ConfigError as exc:
+        print(f"Config error: {exc}", file=sys.stderr)
+        return 2
+    except (HackerOneError, ValueError) as exc:
+        print(f"Error: {getattr(exc, 'message', None) or exc}", file=sys.stderr)
+        return 2
+    something_new = bool(report["new_programs"] or report["reopened_programs"]
+                         or report["new_assets"])
+    if something_new or not args.quiet:
+        print(tools.watch_summary(report))
+    webhook = os.environ.get("H1_NOTIFY_WEBHOOK", "").strip()
+    if webhook and something_new:
+        try:
+            # Private program names are confidential: counted, never named.
+            _notify(webhook, tools.watch_summary(report, include_private=False))
+        except Exception as exc:  # noqa: BLE001 - a failed ping must not fail the run
+            print(f"Notification failed: {exc}", file=sys.stderr)
+    return 0
 
 
 def _cmd_sync(args) -> int:
@@ -370,5 +454,7 @@ def main(argv: Optional[list] = None) -> int:
         return _cmd_rules(args)
     if args.command == "sync":
         return _cmd_sync(args)
+    if args.command == "watch":
+        return _cmd_watch(args)
     build_server().run()
     return 0

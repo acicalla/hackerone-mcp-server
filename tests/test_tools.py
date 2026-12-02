@@ -27,8 +27,11 @@ class FakeClient:
     def list_programs(self):
         self.calls.append("list_programs")
         return self._programs
-    def get_structured_scopes(self, handle):
+    def get_structured_scopes(self, handle, created_after=None):
         self.calls.append(("scopes", handle))
+        if created_after is not None:
+            self.calls.append(("scopes_since", handle, created_after))
+            return getattr(self, "new_scopes", {}).get(handle, [])
         return self._scopes.get(handle, [])
     def get_program(self, handle):
         self.calls.append(("program", handle))
@@ -52,6 +55,9 @@ class FakeClient:
     def list_my_reports(self):
         self.calls.append("list_my_reports")
         return self._reports
+    def list_my_reports_detailed(self):
+        self.calls.append("list_my_reports_detailed")
+        return getattr(self, "my_detailed", [])
     def get(self, path, params=None):
         return {"path": path, "params": params}
 
@@ -428,13 +434,27 @@ def test_preflight_warns_on_severity_cap_and_no_bounty():
 
 
 def test_preflight_lists_possible_duplicates():
-    client = _req_client(hacktivity=[{"title": "Old IDOR", "url": "u",
-                                      "severity_rating": "high"}])
+    client = _req_client(hacktivity=[
+        {"title": "Old IDOR", "url": "u", "severity_rating": "high",
+         "cwe": "Insecure Direct Object Reference (IDOR)", "disclosed": True},
+        {"title": None, "cwe": "SQL Injection", "disclosed": False}])
+    client.my_detailed = [
+        {"id": "7", "title": "My IDOR", "state": "duplicate",
+         "program": {"handle": "acme"},
+         "weakness": {"name": "Insecure Direct Object Reference (IDOR)"}},
+        {"id": "8", "title": "Elsewhere", "state": "resolved",
+         "program": {"handle": "other"},
+         "weakness": {"name": "Insecure Direct Object Reference (IDOR)"}}]
     out = tools.preflight_report_logic(
         client, FakeCache(), "acme", "api.acme.com", **GOOD)
-    assert out["possible_duplicates"][0]["title"] == "Old IDOR"
+    assert [d["title"] for d in out["possible_duplicates"]] == ["Old IDOR"]
+    assert out["prior_reports_same_weakness"] == 1
+    assert [r["id"] for r in out["your_prior_reports_same_weakness"]] == ["7"]
+    text = " ".join(out["warnings"])
+    assert "You already have 1 report" in text
+    assert "cannot be seen by anyone" in text
     query = [c for c in client.calls if c[0] == "hacktivity"][0][1]
-    assert "team:acme" in query and "Insecure Direct Object Reference" in query
+    assert query == "team:acme"  # undisclosed resolved reports are included
 
 
 def test_preflight_fails_closed_when_scope_unavailable():
@@ -576,3 +596,160 @@ def test_preflight_real_finding_has_no_core_ineligible_match():
     out = tools.preflight_report_logic(
         _req_client(), FakeCache(), "acme", "api.acme.com", **GOOD)
     assert out["core_ineligible_matches"] == []
+
+
+# ---- prior reports ---------------------------------------------------------------
+def test_prior_reports_logic_aggregates_and_filters_own_reports():
+    rows = [
+        {"title": "IDOR in export", "cwe": "IDOR", "severity_rating": "high",
+         "total_awarded_amount": 1500.0, "disclosed": True,
+         "latest_disclosable_activity_at": "2026-11-20T00:00:00Z", "url": "u1"},
+        {"title": None, "cwe": "IDOR", "severity_rating": "medium",
+         "total_awarded_amount": 500, "disclosed": False,
+         "latest_disclosable_activity_at": "2026-11-25T00:00:00Z"},
+        {"title": None, "cwe": "XSS", "severity_rating": "low", "disclosed": False,
+         "latest_disclosable_activity_at": "2026-10-01T00:00:00Z"},
+    ]
+    client = FakeClient(hacktivity=rows)
+    client.my_detailed = [
+        {"id": "1", "title": "Mine", "state": "informative",
+         "program": {"handle": "acme"}, "weakness": {"name": "XSS"},
+         "severity": {"rating": "low"}},
+        {"id": "2", "title": "Other program", "state": "resolved",
+         "program": {"handle": "beta"}}]
+    out = tools.prior_reports_logic(client, FakeCache(), "acme")
+    assert out["listed_resolved_reports"] == 3
+    assert out["disclosed_reports"] == 1
+    assert out["by_weakness"][0] == {"cwe": "IDOR", "reports": 2}
+    assert out["total_awarded_listed"] == 2000.0
+    assert out["most_recent"] == "2026-11-25T00:00:00Z"
+    assert out["recent"][0]["cwe"] == "IDOR" and out["recent"][0]["disclosed"] is False
+    assert [r["id"] for r in out["your_reports"]] == ["1"]
+    assert out["your_reports_by_state"] == [{"state": "informative", "reports": 1}]
+    assert "cannot be seen" in out["limits"]
+
+
+def test_prior_reports_logic_pages_until_short_page():
+    class Paged(FakeClient):
+        def search_hacktivity(self, query_string, size=25, page=1):
+            self.calls.append(("hacktivity", query_string, size, page))
+            return [{"cwe": "X"}] * (100 if page < 3 else 40)
+    client = Paged()
+    out = tools.prior_reports_logic(client, FakeCache(), "acme", max_items=1000)
+    assert out["listed_resolved_reports"] == 240
+    assert [c[3] for c in client.calls if c[0] == "hacktivity"] == [1, 2, 3]
+    capped = tools.prior_reports_logic(Paged(), FakeCache(), "acme", max_items=150)
+    assert capped["listed_resolved_reports"] == 150 and capped["truncated_at"] == 150
+
+
+# ---- watch -------------------------------------------------------------------------
+class Clock:
+    def __init__(self, t):
+        self.t = t
+    def __call__(self):
+        return self.t
+
+
+T0 = 1796000000.0  # 2026-11-30T...Z
+
+
+def _watch_programs():
+    return [
+        {"handle": "old", "name": "Old", "submission_state": "open",
+         "state": "public_mode", "started_accepting_at": "2020-01-01T00:00:00Z"},
+        {"handle": "sleepy", "name": "Sleepy", "submission_state": "paused",
+         "state": "public_mode"},
+    ]
+
+
+def test_watch_first_run_records_baseline_and_lists_recent_launches(tmp_path):
+    programs = _watch_programs() + [
+        {"handle": "fresh", "name": "Fresh", "submission_state": "open",
+         "state": "public_mode", "started_accepting_at": "2026-11-28T00:00:00Z"}]
+    client = FakeClient(programs=programs)
+    report = tools.watch_programs_logic(client, FakeCache(), tmp_path, now=Clock(T0))
+    assert report["first_run"] is True
+    assert report["new_programs"] == [] and report["new_assets"] == []
+    assert [b["handle"] for b in report["recently_launched"]] == ["fresh"]
+    assert (tmp_path / "watch_state.json").exists()
+    assert (tmp_path / "watch" / "latest.json").exists()
+    assert not [c for c in client.calls if c[0] == "scopes_since"]
+
+
+def test_watch_detects_new_reopened_and_new_assets_and_syncs(tmp_path):
+    import json
+    client = FakeClient(programs=_watch_programs())
+    tools.watch_programs_logic(client, FakeCache(), tmp_path, now=Clock(T0))
+
+    later = [
+        {"handle": "old", "name": "Old", "submission_state": "open",
+         "state": "public_mode"},
+        {"handle": "sleepy", "name": "Sleepy", "submission_state": "open",
+         "state": "public_mode"},
+        {"handle": "brandnew", "name": "Brand New", "submission_state": "open",
+         "state": "public_mode", "offers_bounties": True},
+        {"handle": "secret", "name": "Secret", "submission_state": "open",
+         "state": "soft_launched",
+         "last_invitation_accepted_at_for_user": "2026-12-01T00:00:00Z"},
+    ]
+    client2 = FakeClient(programs=later)
+    client2.new_scopes = {"old": [
+        {"id": "9", "asset_identifier": "new.old.com", "asset_type": "URL",
+         "eligible_for_submission": True, "eligible_for_bounty": True},
+        {"id": "10", "asset_identifier": "x.old.com", "asset_type": "URL",
+         "eligible_for_submission": False}]}
+    report = tools.watch_programs_logic(
+        client2, FakeCache(), tmp_path, now=Clock(T0 + 6 * 3600))
+    assert report["first_run"] is False
+    assert sorted(b["handle"] for b in report["new_programs"]) == ["brandnew", "secret"]
+    assert [b["handle"] for b in report["reopened_programs"]] == ["sleepy"]
+    assert report["new_assets"][0]["handle"] == "old"
+    assert [a["asset_identifier"] for a in report["new_assets"][0]["assets"]] == [
+        "new.old.com"]
+    # only previously known, open programs are checked for new assets, since the last run
+    since = [c for c in client2.calls if c[0] == "scopes_since"]
+    assert [c[1] for c in since] == ["old", "sleepy"]
+    assert since[0][2] == report["previous_run"]
+    # everything new is synced to disk
+    for handle in ("brandnew", "secret", "sleepy", "old"):
+        assert (tmp_path / handle / "requirements.json").exists()
+    assert report["synced"]["synced"] == 4
+    state = json.loads((tmp_path / "watch_state.json").read_text(encoding="utf-8"))
+    assert set(state["programs"]) == {"old", "sleepy", "brandnew", "secret"}
+
+    # a third run with no changes reports nothing new
+    client3 = FakeClient(programs=later)
+    quiet = tools.watch_programs_logic(
+        client3, FakeCache(), tmp_path, now=Clock(T0 + 12 * 3600))
+    assert quiet["new_programs"] == [] and quiet["reopened_programs"] == []
+    assert quiet["new_assets"] == [] and quiet["synced"] is None
+
+
+def test_watch_summary_hides_private_program_names():
+    report = {"run_at": "t", "first_run": False,
+              "new_programs": [{"handle": "pub", "public": True},
+                               {"handle": "secret", "public": False}],
+              "reopened_programs": [], "new_assets": [],
+              "recently_launched": [], "recently_launched_window_days": 14}
+    full = tools.watch_summary(report)
+    assert "secret" in full
+    safe = tools.watch_summary(report, include_private=False)
+    assert "secret" not in safe and "pub + 1 private" in safe
+
+
+def test_watch_scope_watch_modes(tmp_path):
+    programs = [
+        {"handle": "a", "submission_state": "open", "bookmarked": True},
+        {"handle": "b", "submission_state": "open"}]
+    tools.watch_programs_logic(FakeClient(programs=programs), FakeCache(),
+                               tmp_path, now=Clock(T0))
+    assigned = FakeClient(programs=programs)
+    tools.watch_programs_logic(assigned, FakeCache(), tmp_path,
+                               scope_watch="assigned", now=Clock(T0 + 60))
+    assert [c[1] for c in assigned.calls if c[0] == "scopes_since"] == ["a"]
+    none = FakeClient(programs=programs)
+    tools.watch_programs_logic(none, FakeCache(), tmp_path,
+                               scope_watch="none", now=Clock(T0 + 120))
+    assert not [c for c in none.calls if c[0] == "scopes_since"]
+    with pytest.raises(ValueError):
+        tools.watch_programs_logic(none, FakeCache(), tmp_path, scope_watch="some")

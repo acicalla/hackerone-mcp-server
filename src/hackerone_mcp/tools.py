@@ -492,19 +492,26 @@ def preflight_report_logic(client, cache, handle: str, asset: str,
         warnings.append(f"Could not load scope exclusions: {exc.message}")
 
     try:
-        cwe_name = (matched or {}).get("name")
-        dupes = search_disclosed_reports_logic(
-            client, cache, program=handle, cwe=cwe_name, size=10)
-        result["possible_duplicates"] = [
-            {"title": r.get("title"), "url": r.get("url"),
-             "severity_rating": r.get("severity_rating"),
-             "disclosed_at": r.get("disclosed_at")}
-            for r in dupes["results"]]
-        warnings.append(
-            "possible_duplicates lists only publicly disclosed reports. Most "
-            "duplicates are undisclosed and cannot be seen in advance.")
+        cwe_name = (matched or {}).get("name") or str(weakness or "")
+        prior = prior_reports_logic(client, cache, handle)
+        same_class = [r for r in prior["recent"]
+                      if _same_weakness(cwe_name, r.get("cwe"))]
+        result["possible_duplicates"] = same_class[:15]
+        result["prior_reports_same_weakness"] = len(same_class)
+        mine = [r for r in prior["your_reports"]
+                if _same_weakness(cwe_name, r.get("weakness"))]
+        result["your_prior_reports_same_weakness"] = mine
+        if mine:
+            warnings.append(
+                f"You already have {len(mine)} report(s) on this program with "
+                "the same weakness. Confirm this is a different finding.")
+        if same_class:
+            warnings.append(
+                f"{len(same_class)} resolved report(s) on this program share "
+                "this weakness class. Compare against possible_duplicates.")
+        warnings.append(prior["limits"])
     except HackerOneError as exc:
-        warnings.append(f"Could not search disclosed reports: {exc.message}")
+        warnings.append(f"Could not check prior reports: {exc.message}")
 
     result["content_notice"] = UNTRUSTED_NOTICE
     result["ready"] = not blockers
@@ -619,3 +626,239 @@ def sync_programs_logic(client, cache, out_dir, selector: str = "all",
     return {"out_dir": str(out_dir), "selected": len(chosen),
             "accessible_programs": len(programs), **counts,
             "index": str(out_dir / "index.json")}
+
+
+# ------------------------------------------------------------- prior reports
+PRIOR_LIMITS = (
+    "This shows resolved reports HackerOne lists publicly (disclosed or not) "
+    "and your own reports. Reports by other researchers that are still open, "
+    "or that a program keeps off hacktivity, cannot be seen by anyone "
+    "outside the program, so a duplicate is always possible.")
+
+
+def _same_weakness(wanted, other) -> bool:
+    a, b = str(wanted or "").strip().lower(), str(other or "").strip().lower()
+    return bool(a) and bool(b) and (a == b or a in b or b in a)
+
+
+def _hacktivity_pages(client, query_string: str, max_items: int) -> list:
+    items, page = [], 1
+    while len(items) < max_items:
+        batch = client.search_hacktivity(query_string, size=100, page=page)
+        items.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return items[:max_items]
+
+
+def _hacktivity_row(item: dict) -> dict:
+    summary = (item.get("report_generated_content") or {}).get("hacktivity_summary")
+    return {"title": item.get("title"), "cwe": item.get("cwe"),
+            "severity_rating": item.get("severity_rating"),
+            "total_awarded_amount": item.get("total_awarded_amount"),
+            "disclosed": item.get("disclosed"), "substate": item.get("substate"),
+            "date": item.get("latest_disclosable_activity_at")
+            or item.get("disclosed_at") or item.get("submitted_at"),
+            "url": item.get("url"), "cve_ids": item.get("cve_ids"),
+            "summary": summary}
+
+
+def _count_by(rows: list, key: str) -> list:
+    counts: dict = {}
+    for row in rows:
+        name = row.get(key) or "unspecified"
+        counts[name] = counts.get(name, 0) + 1
+    return [{key: name, "reports": n}
+            for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def prior_reports_logic(client, cache, handle: str, max_items: int = 300,
+                        refresh: bool = False) -> dict:
+    """What is already known to have been reported on a program: resolved
+    reports from hacktivity (including undisclosed ones, which show the
+    weakness class, severity and bounty but not the details) and your own
+    reports there. Use it before testing, to skip saturated bug classes, and
+    before reporting, to avoid duplicates."""
+    handle = validate_handle(handle)
+    max_items = max(1, min(int(max_items), 1000))
+    query = hacktivity.build_query_string(program=handle, disclosed=False)
+    items = cache.get_or_compute(
+        f"prior:{handle}:{max_items}",
+        lambda: _hacktivity_pages(client, query, max_items), refresh=refresh)
+    rows = sorted((_hacktivity_row(i) for i in items),
+                  key=lambda r: str(r.get("date") or ""), reverse=True)
+    mine_all = cache.get_or_compute(
+        "my_reports_detailed", client.list_my_reports_detailed, refresh=refresh)
+    mine = []
+    for report in mine_all:
+        program = report.get("program") or {}
+        if program.get("handle") != handle:
+            continue
+        mine.append({"id": report.get("id"), "title": report.get("title"),
+                     "state": report.get("state"),
+                     "created_at": report.get("created_at"),
+                     "weakness": (report.get("weakness") or {}).get("name"),
+                     "severity": (report.get("severity") or {}).get("rating")})
+    awarded = [float(r["total_awarded_amount"]) for r in rows
+               if isinstance(r.get("total_awarded_amount"), (int, float))]
+    return {
+        "content_notice": UNTRUSTED_NOTICE,
+        "handle": handle,
+        "listed_resolved_reports": len(rows),
+        "truncated_at": max_items if len(rows) >= max_items else None,
+        "disclosed_reports": sum(1 for r in rows if r.get("disclosed")),
+        "most_recent": rows[0]["date"] if rows else None,
+        "total_awarded_listed": sum(awarded) if awarded else None,
+        "by_weakness": _count_by(rows, "cwe"),
+        "by_severity": _count_by(rows, "severity_rating"),
+        "recent": rows[:100],
+        "your_reports": mine,
+        "your_reports_by_state": _count_by(mine, "state"),
+        "limits": PRIOR_LIMITS,
+    }
+
+
+# ------------------------------------------------------------ new-program watch
+def _load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def _public(program: dict) -> bool:
+    return program.get("state") == "public_mode"
+
+
+def _program_brief(program: dict) -> dict:
+    return {"handle": program.get("handle"), "name": program.get("name"),
+            "public": _public(program),
+            "offers_bounties": program.get("offers_bounties"),
+            "submission_state": program.get("submission_state"),
+            "started_accepting_at": program.get("started_accepting_at"),
+            "invited": _is_invited(program)}
+
+
+def watch_programs_logic(client, cache, out_dir, scope_watch: str = "all",
+                         new_days: float = 14, sync_new: bool = True,
+                         progress=None, now=None) -> dict:
+    """Find what is new since the last run: programs that newly appear in
+    your accessible list, programs that reopened, programs that started
+    accepting reports recently, and assets newly added to existing programs.
+    New programs are synced straight away so their rules are on disk.
+
+    Meant to be run from a scheduler. State lives in `<out_dir>/watch_state.json`;
+    each run writes `<out_dir>/watch/<timestamp>.json` and `watch/latest.json`.
+    The first run records a baseline and reports only recent launches."""
+    import time as _time
+    now = now or _time.time
+    say = progress or (lambda message: None)
+    if scope_watch not in ("all", "assigned", "none"):
+        raise ValueError(f"Unknown scope_watch '{scope_watch}'.")
+    out_dir = Path(out_dir)
+    state_path = out_dir / "watch_state.json"
+    state = _load_json(state_path, {})
+    known = state.get("programs") or {}
+    first_run = not known
+    last_run = state.get("last_run")
+    run_started = datetime.fromtimestamp(now(), timezone.utc)
+    stamp_iso = run_started.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    programs = cache.get_or_compute("programs", client.list_programs, refresh=True)
+    current = {p["handle"]: p for p in programs if p.get("handle")}
+
+    new_programs, reopened = [], []
+    if not first_run:
+        for handle, program in current.items():
+            before = known.get(handle)
+            if before is None:
+                new_programs.append(_program_brief(program))
+            elif (program.get("submission_state") == "open"
+                  and before.get("submission_state") != "open"):
+                reopened.append(_program_brief(program))
+
+    cutoff = datetime.fromtimestamp(now() - new_days * 86400, timezone.utc)
+    cutoff_iso = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+    recently_launched = sorted(
+        (_program_brief(p) for p in current.values()
+         if str(p.get("started_accepting_at") or "") >= cutoff_iso),
+        key=lambda b: str(b["started_accepting_at"]), reverse=True)
+
+    new_assets, scope_errors = [], 0
+    if not first_run and last_run and scope_watch != "none":
+        watched = [p for p in current.values()
+                   if p.get("submission_state") == "open"
+                   and p["handle"] in known
+                   and (scope_watch == "all" or _is_invited(p)
+                        or p.get("bookmarked"))]
+        for position, program in enumerate(watched, 1):
+            handle = program["handle"]
+            try:
+                added = client.get_structured_scopes(handle, created_after=last_run)
+            except HackerOneError:
+                scope_errors += 1
+                continue
+            fresh = [a for a in added if a.get("eligible_for_submission")]
+            if fresh:
+                new_assets.append({
+                    "handle": handle, "name": program.get("name"),
+                    "public": _public(program),
+                    "assets": [_reportable_asset(a) for a in fresh]})
+                say(f"[scope {position}/{len(watched)}] {handle}: "
+                    f"{len(fresh)} new asset(s)")
+
+    synced = None
+    to_sync = [b["handle"] for b in new_programs + reopened
+               if b["submission_state"] == "open"]
+    to_sync += [entry["handle"] for entry in new_assets]
+    if sync_new and to_sync:
+        synced = sync_programs_logic(
+            client, cache, out_dir, handles=sorted(set(to_sync)), force=True,
+            include_closed=True, progress=progress, now=now)
+
+    report = {
+        "run_at": stamp_iso, "previous_run": last_run, "first_run": first_run,
+        "accessible_programs": len(current),
+        "new_programs": new_programs, "reopened_programs": reopened,
+        "recently_launched": recently_launched,
+        "recently_launched_window_days": new_days,
+        "new_assets": new_assets, "scope_check_errors": scope_errors,
+        "synced": synced,
+        "note": ("Public programs need no enrollment: you can test and report "
+                 "as soon as they are open. Private programs appear here only "
+                 "after you accept the invitation on hackerone.com; the API "
+                 "cannot accept invitations."),
+    }
+    stamp = run_started.strftime("%Y%m%dT%H%M%SZ")
+    _write_private_json(out_dir / "watch" / f"{stamp}.json", report)
+    _write_private_json(out_dir / "watch" / "latest.json", report)
+    _write_private_json(state_path, {
+        "last_run": stamp_iso,
+        "programs": {h: {"submission_state": p.get("submission_state"),
+                         "first_seen": (known.get(h) or {}).get("first_seen", stamp_iso)}
+                     for h, p in current.items()}})
+    return report
+
+
+def watch_summary(report: dict, include_private: bool = True) -> str:
+    """A short plain-text summary of a watch run. With include_private=False,
+    private programs are counted but not named, so the text is safe to send
+    to a chat webhook."""
+    def names(entries):
+        shown = [e["handle"] for e in entries if include_private or e.get("public")]
+        hidden = len(entries) - len(shown)
+        text = ", ".join(shown) if shown else ""
+        if hidden:
+            text += (" + " if text else "") + f"{hidden} private"
+        return text or "none"
+    lines = [f"HackerOne watch {report['run_at']}"]
+    if report.get("first_run"):
+        lines.append("First run: baseline recorded.")
+    lines.append(f"New programs: {names(report['new_programs'])}")
+    lines.append(f"Reopened: {names(report['reopened_programs'])}")
+    lines.append(f"New assets on: {names(report['new_assets'])}")
+    lines.append(
+        f"Launched in last {report['recently_launched_window_days']:g} days: "
+        f"{names(report['recently_launched'])}")
+    return "\n".join(lines)

@@ -51,6 +51,14 @@ found free of backdoors or data exfiltration.
   `get_core_ineligible_findings`, included in submission requirements and
   synced files, and checked by `preflight_report`.
 
+- `hackerone-mcp watch` and `get_new_programs`: scheduled detection of new,
+  reopened and recently launched programs and of assets newly added to
+  existing programs, with automatic sync and an optional webhook ping that
+  never names private programs.
+- `get_prior_reports`: resolved reports per program (including undisclosed
+  ones) by weakness and severity, plus your own reports there;
+  `preflight_report` now uses it for duplicate checks.
+
 ### Removed
 - `get_balance`, `list_earnings`: payment data is not needed for testing.
 - `raw_get`: a generic authenticated GET defeats a defined tool surface.

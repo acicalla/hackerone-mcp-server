@@ -253,3 +253,27 @@ def test_hacktivity_includes_program_and_summary():
                                                       "attributes": {"handle": "acme"}}}}}]}))
     out = HackerOneClient("u", "t").search_hacktivity("disclosed:true")
     assert out[0]["program"]["handle"] == "acme"
+
+
+@respx.mock
+def test_structured_scopes_created_after_filter():
+    route = respx.get(f"{BASE}/hackers/programs/acme/structured_scopes").mock(
+        return_value=httpx.Response(200, json={"data": [], "links": {}}))
+    HackerOneClient("u", "t").get_structured_scopes(
+        "acme", created_after="2026-12-01T00:00:00Z")
+    assert route.calls.last.request.url.params["filter[created_at__gt]"] == (
+        "2026-12-01T00:00:00Z")
+
+
+@respx.mock
+def test_list_my_reports_detailed_includes_program():
+    respx.get(f"{BASE}/hackers/me/reports").mock(return_value=httpx.Response(
+        200, json={"data": [{"id": "7", "type": "report",
+                             "attributes": {"title": "XSS", "state": "duplicate"},
+                             "relationships": {"program": {"data": {
+                                 "id": "1", "type": "program",
+                                 "attributes": {"handle": "acme"}}}}}],
+                   "links": {}}))
+    reports = HackerOneClient("u", "t").list_my_reports_detailed()
+    assert reports[0]["program"]["handle"] == "acme"
+    assert reports[0]["state"] == "duplicate"

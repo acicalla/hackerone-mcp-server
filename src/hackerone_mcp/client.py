@@ -206,9 +206,13 @@ class HackerOneClient:
     def get_program(self, handle: str) -> Any:
         return self.get_resource(f"hackers/programs/{validate_handle(handle)}")
 
-    def get_structured_scopes(self, handle: str) -> list:
+    def get_structured_scopes(self, handle: str,
+                              created_after: Optional[str] = None) -> list:
+        """Structured scopes; with `created_after` (ISO 8601), only assets
+        added to the program since then."""
+        params = {"filter[created_at__gt]": created_after} if created_after else None
         return self.get_collection(
-            f"hackers/programs/{validate_handle(handle)}/structured_scopes")
+            f"hackers/programs/{validate_handle(handle)}/structured_scopes", params)
 
     def get_scope_exclusions(self, handle: str) -> list:
         return self.get_collection(
@@ -226,6 +230,17 @@ class HackerOneClient:
 
     def list_my_reports(self) -> list:
         return self.get_collection("hackers/me/reports")
+
+    def list_my_reports_detailed(self) -> list:
+        """Your reports with their related objects (program, weakness,
+        severity), for checking what you have already filed where."""
+        items: list = []
+        next_url: Optional[str] = self._url("hackers/me/reports")
+        while next_url:
+            body = self._request(next_url)
+            items.extend(self._flatten_deep(i) for i in (body.get("data") or []))
+            next_url = (body.get("links") or {}).get("next")
+        return items
 
     # ---- hacktivity (public disclosed reports, official endpoint) --------
     def search_hacktivity(self, query_string: str, size: int = 25,

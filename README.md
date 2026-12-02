@@ -168,6 +168,63 @@ Output, under `H1_PROGRAMS_DIR`:
 These files are a planning snapshot. Before sending traffic, use
 `check_in_scope` or `hackerone-mcp check`, which read current scope.
 
+## Watch for new programs and new assets (scheduled)
+
+```bash
+hackerone-mcp watch            # run from cron or a systemd timer
+```
+
+Each run compares your accessible programs with the previous run and reports:
+
+- **New programs** that appeared in your list (newly public, or private ones
+  whose invitation you accepted).
+- **Reopened programs** that went from paused or closed to open.
+- **Recently launched** programs (`started_accepting_at` within `--new-days`,
+  default 14).
+- **New assets** added to existing programs since the last run. Fresh scope
+  on an old program is as untested as a new program.
+
+Anything new is synced immediately, so its `requirements.json` is on disk.
+Results go to `H1_PROGRAMS_DIR/watch/<timestamp>.json` and `watch/latest.json`;
+the `get_new_programs` tool returns the latest. The first run only records a
+baseline.
+
+Options: `--scope-watch all|assigned|none`, `--new-days N`, `--no-sync`,
+`--quiet` (print only when something is new).
+
+Example crontab entry, every six hours:
+
+```
+17 */6 * * * H1_ENV_FILE=$HOME/.config/hackerone-mcp/env $HOME/.local/bin/hackerone-mcp watch --quiet >> $HOME/bb/logs/watch.log 2>&1
+```
+
+Set `H1_NOTIFY_WEBHOOK` to an `https://` Slack or Discord webhook to be pinged
+when something is new. Private program names are confidential, so the ping
+counts them without naming them. The webhook call carries no HackerOne
+credentials.
+
+**About enrolling.** The Hacker API has no enroll or accept-invitation
+action. Public programs need none: once open, you can test and report.
+Private programs require accepting the invitation on hackerone.com, after
+which the next watch run picks them up.
+
+## Check what has already been reported
+
+`get_prior_reports <handle>` returns, for one program:
+
+- resolved reports listed on hacktivity, including undisclosed ones (weakness
+  class, severity and bounty are visible; details are not),
+- counts by weakness and by severity, so heavily reported bug classes stand
+  out before any testing time is spent,
+- your own reports on that program and their states.
+
+`preflight_report` uses the same data: it lists resolved reports in the same
+weakness class and warns if you already filed one there.
+
+What it cannot show: other researchers' reports that are still open, or that
+a program keeps off hacktivity. No API exposes those, so a duplicate is always
+possible. Being early on new programs and new assets is the practical defence.
+
 ## Tools
 
 Authorization
@@ -193,6 +250,8 @@ Finding programs
   every hit flagged `in_scope`
 
 Reports
+- `get_prior_reports` — what is already known to be reported on a program
+- `get_new_programs` — the latest scheduled watch result
 - `list_my_reports`, `get_report` — your own reports
 - `search_disclosed_reports` — public disclosed reports, for duplicate checks
 - `draft_report` — format a report in markdown for a person to submit
@@ -236,8 +295,8 @@ on 2026-12-02.
 | `GET /hackers/programs/{handle}/structured_scopes` | `get_program_scopes`, `check_in_scope`, `search_scopes` |
 | `GET /hackers/programs/{handle}/scope_exclusions` | `get_scope_exclusions`, `get_engagement_rules` |
 | `GET /hackers/programs/{handle}/weaknesses` | `get_program_weaknesses`, `get_submission_requirements` |
-| `GET /hackers/hacktivity` | `search_disclosed_reports`, `preflight_report` |
-| `GET /hackers/me/reports`, `GET /hackers/reports/{id}` | `list_my_reports`, `get_report` |
+| `GET /hackers/hacktivity` | `search_disclosed_reports`, `get_prior_reports`, `preflight_report` |
+| `GET /hackers/me/reports`, `GET /hackers/reports/{id}` | `list_my_reports`, `get_report`, `get_prior_reports` |
 | `GET /hackers/payments/balance`, `/earnings`, `/payouts` | Left out on purpose (financial data) |
 | `POST /hackers/reports` | Left out on purpose (a person submits) |
 | `/hackers/report_intents` (create, read, update, delete, submit, attachments) | Left out on purpose (writes to your account) |
