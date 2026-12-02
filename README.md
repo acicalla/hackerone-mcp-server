@@ -180,6 +180,8 @@ Authorization
 - `preflight_report` — check a drafted report against those requirements;
   returns `ready`, `blockers`, `warnings`, the ids to file under, and public
   reports that may be duplicates
+- `get_core_ineligible_findings` — HackerOne's platform-wide do-not-hunt
+  list (see below)
 - `get_program_scopes` — structured scopes, split in / out of scope
 - `get_scope_exclusions` — report categories the program will not accept
 - `get_program` — full program details and policy
@@ -194,6 +196,26 @@ Reports
 - `list_my_reports`, `get_report` — your own reports
 - `search_disclosed_reports` — public disclosed reports, for duplicate checks
 - `draft_report` — format a report in markdown for a person to submit
+
+## Core Ineligible Findings (do-not-hunt list)
+
+HackerOne publishes a platform-wide list of finding types that bug bounty
+and VDP programs do not accept by default. The API does not provide it, so a
+summary is bundled in `src/hackerone_mcp/core_ineligible.py`, from
+https://docs.hackerone.com/en/articles/8494488-core-ineligible-findings
+(article last updated 2025-05-19; summarised 2026-12-02).
+
+- It is included in every `get_submission_requirements` result and every
+  synced `requirements.json`, under `not_accepted.platform_core_ineligible`.
+- Three groups are `do_not_hunt`: do not spend testing effort on them; they
+  are reportable only with a working exploit that shows real impact.
+- One group is `never_attempt`: denial of service, social engineering,
+  disruptive actions against real users, physical attacks.
+- `preflight_report` flags a draft whose title or weakness looks like one of
+  these. That is a keyword match, so it warns rather than decides, except for
+  the `never_attempt` group, which blocks.
+- A program's policy overrides the list in either direction. Re-check the
+  article occasionally, since this copy does not update itself.
 
 ## Tests
 

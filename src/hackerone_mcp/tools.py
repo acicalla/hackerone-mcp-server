@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import analysis
+from . import core_ineligible
 from . import hacktivity
 from . import scope as scope_mod
 from .client import HackerOneError, validate_handle
@@ -355,6 +356,8 @@ def submission_requirements_logic(client, cache, handle: str,
             "out_of_scope_assets": [_reportable_asset(s)
                                     for s in rules["out_of_scope"]],
             "excluded_categories": rules["scope_exclusions"],
+            # Platform-wide list; applies unless the policy says otherwise.
+            "platform_core_ineligible": core_ineligible.as_list(),
         },
         "accepted_weaknesses": [
             {"weakness_id": w.get("id"), "name": w.get("name"),
@@ -365,9 +368,12 @@ def submission_requirements_logic(client, cache, handle: str,
             "The policy text is the authority on report format, proof "
             "required, disclosure rules and anything the program asks for "
             "beyond these fields.",
-            "HackerOne's platform-wide standards (code of conduct, core "
-            "ineligible findings, disclosure guidelines) are not available "
-            "through the API and also apply.",
+            "not_accepted.platform_core_ineligible is HackerOne's platform-wide "
+            "Core Ineligible Findings list, bundled with this server because "
+            "the API does not provide it. Do not test for those. The "
+            "program's policy overrides it where they differ.",
+            "HackerOne's code of conduct and disclosure guidelines are not "
+            "available through the API and also apply.",
         ],
     }
     if program.get("open_scope"):
@@ -460,6 +466,19 @@ def preflight_report_logic(client, cache, handle: str, asset: str,
         blockers.append(
             f"Weakness '{weakness}' is not in this program's weakness list. "
             "Use get_submission_requirements to see the accepted ones.")
+
+    core_hits = core_ineligible.match(weakness, title,
+                                      (matched or {}).get("name"))
+    result["core_ineligible_matches"] = core_hits
+    for hit in core_hits:
+        if hit["action"] == "never_attempt":
+            blockers.append(
+                f"Looks like a core ineligible finding that needs hazardous "
+                f"testing ({hit['description']}). {hit['exception']}")
+        else:
+            warnings.append(
+                f"Looks like a core ineligible finding ({hit['description']}). "
+                f"{hit['exception']}")
 
     try:
         exclusions = _fetch_exclusions(client, cache, handle, False, scope_ttl)

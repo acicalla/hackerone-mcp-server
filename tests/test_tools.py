@@ -533,3 +533,46 @@ def test_sync_programs_logic_records_failure_and_continues(tmp_path):
     statuses = {p["handle"]: p["status"] for p in index["programs"]}
     assert statuses == {"priv": "failed", "fav": "synced", "pub": "synced"}
     assert not (tmp_path / "priv" / "requirements.json").exists()
+
+
+# ---- core ineligible findings -----------------------------------------------------
+def test_submission_requirements_include_core_ineligible_list():
+    out = tools.submission_requirements_logic(_req_client(), FakeCache(), "acme")
+    core = out["not_accepted"]["platform_core_ineligible"]
+    ids = [c["id"] for c in core["categories"]]
+    assert ids == ["unlikely-interaction", "no-real-impact",
+                   "missing-hardening", "hazardous-testing"]
+    assert core["categories"][3]["action"] == "never_attempt"
+    assert core["source"].startswith("https://docs.hackerone.com/")
+
+
+@pytest.mark.parametrize("title,example", [
+    ("Clickjacking on the settings page", "clickjacking"),
+    ("Missing HttpOnly flag on session cookie", "cookie-flags"),
+    ("No SPF record allows email spoofing", "email-auth"),
+    ("Open redirect via next parameter", "open-redirect"),
+    ("Self-XSS in profile bio", "self-inflicted"),
+    ("No rate limit on password reset", "rate-limiting"),
+    ("Server header reveals nginx version disclosure", "version-disclosure"),
+])
+def test_preflight_warns_on_core_ineligible(title, example):
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "api.acme.com",
+        **{**GOOD, "title": title})
+    assert example in [h["example"] for h in out["core_ineligible_matches"]]
+    assert any("core ineligible" in w for w in out["warnings"])
+    assert out["ready"] is True  # a warning: impact may still justify it
+
+
+def test_preflight_blocks_hazardous_core_ineligible():
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "api.acme.com",
+        **{**GOOD, "title": "Denial of service via large upload"})
+    assert out["ready"] is False
+    assert any("hazardous" in b for b in out["blockers"])
+
+
+def test_preflight_real_finding_has_no_core_ineligible_match():
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "api.acme.com", **GOOD)
+    assert out["core_ineligible_matches"] == []

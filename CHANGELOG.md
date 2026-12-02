@@ -47,6 +47,10 @@ found free of backdoors or data exfiltration.
 - When a wildcard and a specific entry both match a target, the specific
   entry's terms (bounty eligibility, severity cap) are reported.
 
+- HackerOne's Core Ineligible Findings bundled as a do-not-hunt list:
+  `get_core_ineligible_findings`, included in submission requirements and
+  synced files, and checked by `preflight_report`.
+
 ### Removed
 - `get_balance`, `list_earnings`: payment data is not needed for testing.
 - `raw_get`: a generic authenticated GET defeats a defined tool surface.

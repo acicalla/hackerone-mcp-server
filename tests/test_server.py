@@ -90,7 +90,8 @@ def test_tool_surface_is_read_only_and_minimal(tmp_path):
         assert removed not in names
     for required in ("get_engagement_rules", "check_in_scope",
                      "snapshot_engagement_rules", "get_scope_exclusions",
-                     "get_submission_requirements", "preflight_report"):
+                     "get_submission_requirements", "preflight_report",
+                     "get_core_ineligible_findings"):
         assert required in names
     # nothing that could write to the account
     assert not any(word in name for name in names

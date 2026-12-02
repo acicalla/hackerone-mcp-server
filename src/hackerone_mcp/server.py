@@ -6,7 +6,7 @@ from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from . import analysis, tools
+from . import analysis, core_ineligible, tools
 from .cache import DiskCache
 from .client import HackerOneClient, HackerOneError
 from .config import ConfigError, load_config
@@ -92,6 +92,17 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
         return _safe(lambda: tools.preflight_report_logic(
             client, cache, handle, asset, weakness, severity_rating, title,
             vulnerability_information, impact, scope_ttl))
+
+    @mcp.tool()
+    def get_core_ineligible_findings():
+        """HackerOne's platform-wide Core Ineligible Findings: classes of
+        finding that bug bounty and VDP programs do not accept by default.
+        Load this before planning any testing and do not spend effort on
+        them. Items marked `never_attempt` (DoS, social engineering, physical
+        attacks, disruptive actions against real users) must not be performed
+        at all unless a program explicitly authorises them. A program's own
+        policy overrides this list."""
+        return core_ineligible.as_list()
 
     @mcp.tool()
     def get_program_scopes(handle: str, refresh: bool = False):
