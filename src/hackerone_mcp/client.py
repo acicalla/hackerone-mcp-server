@@ -18,6 +18,12 @@ import httpx
 
 BASE_URL = "https://api.hackerone.com/v1"
 
+# Documented Hacker API limits: 600 read requests per minute, and 50 per
+# minute for the structured scopes endpoint. Spacing requests keeps a bulk
+# sync from tripping them.
+READ_MIN_INTERVAL = 0.11
+SCOPES_MIN_INTERVAL = 1.25
+
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _REPORT_ID_RE = re.compile(r"^[0-9]{1,12}$")
 
@@ -55,12 +61,19 @@ class HackerOneClient:
     def __init__(self, username: str, api_token: str,
                  base_url: str = BASE_URL, http_client: Optional[httpx.Client] = None,
                  max_retries: int = 3, max_retry_wait: float = 30.0,
-                 sleep=time.sleep):
+                 sleep=time.sleep, clock=time.monotonic,
+                 min_interval: float = READ_MIN_INTERVAL,
+                 scopes_min_interval: float = SCOPES_MIN_INTERVAL):
         self.base_url = base_url.rstrip("/")
         self._allowed_origin = _origin(self.base_url)
         self.max_retries = max_retries
         self.max_retry_wait = max_retry_wait
         self._sleep = sleep
+        self._clock = clock
+        self._min_interval = min_interval
+        self._scopes_min_interval = scopes_min_interval
+        self._last_request: Optional[float] = None
+        self._last_scopes_request: Optional[float] = None
         self._client = http_client or httpx.Client(
             auth=(username, api_token),
             timeout=30.0,
@@ -85,9 +98,28 @@ class HackerOneClient:
                 "Refusing to send credentials to an unexpected host. "
                 "Only the HackerOne API origin is allowed.")
 
+    def _throttle(self, url: str) -> None:
+        """Stay under HackerOne's documented limits instead of running into
+        429s: 600 reads/minute overall, 50/minute for structured scopes."""
+        now = self._clock()
+        waits = []
+        if self._last_request is not None:
+            waits.append(self._min_interval - (now - self._last_request))
+        is_scopes = "/structured_scopes" in urlsplit(url).path
+        if is_scopes and self._last_scopes_request is not None:
+            waits.append(self._scopes_min_interval - (now - self._last_scopes_request))
+        wait = max(waits, default=0.0)
+        if wait > 0:
+            self._sleep(wait)
+            now = self._clock()
+        self._last_request = now
+        if is_scopes:
+            self._last_scopes_request = now
+
     def _request(self, url: str, params: Optional[dict] = None) -> dict:
         self._check_origin(url)
         for attempt in range(self.max_retries + 1):
+            self._throttle(url)
             try:
                 resp = self._client.get(url, params=params)
             except httpx.RequestError as exc:
@@ -126,6 +158,22 @@ class HackerOneClient:
             return item
         attrs = item.get("attributes") or {}
         return {"id": item.get("id"), "type": item.get("type"), **attrs}
+
+    @classmethod
+    def _flatten_deep(cls, item: Any) -> Any:
+        """Flatten a resource and one level of its relationships (severity,
+        weakness, structured_scope, program, reporter, ...), which the API
+        embeds under `relationships.<name>.data`."""
+        flat = cls._flatten(item)
+        if not isinstance(item, dict) or not isinstance(flat, dict):
+            return flat
+        for name, rel in (item.get("relationships") or {}).items():
+            data = rel.get("data") if isinstance(rel, dict) else None
+            if isinstance(data, dict):
+                flat[name] = cls._flatten(data)
+            elif isinstance(data, list):
+                flat[name] = [cls._flatten(entry) for entry in data]
+        return flat
 
     def get(self, path: str, params: Optional[dict] = None) -> dict:
         return self._request(self._url(path), params)
@@ -172,7 +220,9 @@ class HackerOneClient:
 
     # ---- reports --------------------------------------------------------
     def get_report(self, report_id) -> Any:
-        return self.get_resource(f"hackers/reports/{validate_report_id(report_id)}")
+        body = self.get(f"hackers/reports/{validate_report_id(report_id)}")
+        data = body.get("data") if "data" in body else body
+        return self._flatten_deep(data) if isinstance(data, dict) else data
 
     def list_my_reports(self) -> list:
         return self.get_collection("hackers/me/reports")
@@ -186,7 +236,7 @@ class HackerOneClient:
             "page[size]": max(1, min(int(size), 100)),
             "page[number]": max(1, int(page)),
         })
-        return [self._flatten(item) for item in (body.get("data") or [])]
+        return [self._flatten_deep(item) for item in (body.get("data") or [])]
 
     def close(self) -> None:
         self._client.close()

@@ -36,6 +36,13 @@ class FakeClient:
             return self._program
         return {"handle": handle, "name": "X", "submission_state": "open",
                 "policy": "Be nice."}
+    def get_weaknesses(self, handle):
+        self.calls.append(("weaknesses", handle))
+        return getattr(self, "weaknesses", [
+            {"id": "60", "name": "Cross-site Scripting (XSS) - Stored",
+             "external_id": "cwe-79"},
+            {"id": "55", "name": "Insecure Direct Object Reference (IDOR)",
+             "external_id": "cwe-639"}])
     def get_scope_exclusions(self, handle):
         self.calls.append(("exclusions", handle))
         return self._exclusions.get(handle, [])
@@ -300,3 +307,229 @@ def test_snapshot_rules_logic_writes_hashed_private_file(tmp_path):
     assert saved["sha256"] == out["sha256"]
     assert stat.S_IMODE(os.stat(files[0]).st_mode) == 0o600
     assert out["in_scope_count"] == 1 and out["out_of_scope_count"] == 1
+
+
+# ---- submission requirements ---------------------------------------------------
+REQ_SCOPES = [
+    {"id": "101", "asset_type": "WILDCARD", "asset_identifier": "*.acme.com",
+     "eligible_for_submission": True, "eligible_for_bounty": True,
+     "max_severity": "high", "instruction": "prod"},
+    {"id": "102", "asset_type": "URL", "asset_identifier": "vdp.acme.com",
+     "eligible_for_submission": True, "eligible_for_bounty": False,
+     "max_severity": "medium"},
+    {"id": "103", "asset_type": "URL", "asset_identifier": "blog.acme.com",
+     "eligible_for_submission": False, "eligible_for_bounty": False},
+]
+REQ_PROGRAM = {"handle": "acme", "name": "Acme", "submission_state": "open",
+               "policy": "No scanners.", "offers_bounties": True,
+               "open_scope": True, "gold_standard_safe_harbor": True,
+               "number_of_valid_reports_for_user": 2}
+
+
+def _req_client(**kw):
+    return FakeClient(scopes={"acme": REQ_SCOPES}, program=REQ_PROGRAM,
+                      exclusions={"acme": [{"category": "Self-XSS",
+                                            "details": "not accepted"}]}, **kw)
+
+
+def test_submission_requirements_logic_shape():
+    out = tools.submission_requirements_logic(_req_client(), FakeCache(), "acme")
+    assert out["accepting_submissions"] is True
+    assert out["report_fields_required"] == [
+        "team_handle", "title", "vulnerability_information", "impact"]
+    assets = {a["asset_identifier"]: a for a in out["reportable_assets"]}
+    assert set(assets) == {"*.acme.com", "vdp.acme.com"}
+    assert assets["*.acme.com"]["structured_scope_id"] == "101"
+    assert assets["*.acme.com"]["max_severity"] == "high"
+    not_accepted = out["not_accepted"]
+    assert [a["asset_identifier"] for a in not_accepted["out_of_scope_assets"]] == [
+        "blog.acme.com"]
+    assert not_accepted["excluded_categories"][0]["category"] == "Self-XSS"
+    assert {"weakness_id": "60", "name": "Cross-site Scripting (XSS) - Stored",
+            "external_id": "cwe-79"} in out["accepted_weaknesses"]
+    assert out["program_flags"]["gold_standard_safe_harbor"] is True
+    assert out["your_history"]["number_of_valid_reports_for_user"] == 2
+    assert out["policy"] == "No scanners."
+    assert any("open_scope" in n for n in out["notes"])
+    assert out["content_notice"].startswith("UNTRUSTED")
+
+
+def test_submission_requirements_logic_target_lists():
+    scopes = REQ_SCOPES + [
+        {"id": "104", "asset_type": "CIDR", "asset_identifier": "192.0.2.0/24",
+         "eligible_for_submission": True},
+        {"id": "105", "asset_type": "URL",
+         "asset_identifier": "https://shop.acme.net/store/*",
+         "eligible_for_submission": True},
+        {"id": "106", "asset_type": "WILDCARD", "asset_identifier": "acme.*",
+         "eligible_for_submission": True},
+        {"id": "107", "asset_type": "GOOGLE_PLAY_APP_ID",
+         "asset_identifier": "com.acme.app", "eligible_for_submission": True},
+        {"id": "108", "asset_type": "OTHER",
+         "asset_identifier": "Do not test status.acme.com",
+         "eligible_for_submission": False},
+    ]
+    client = FakeClient(scopes={"acme": scopes}, program=REQ_PROGRAM)
+    out = tools.submission_requirements_logic(client, FakeCache(), "acme")
+    inside = out["targets_in_scope"]
+    assert inside["hosts"] == ["vdp.acme.com"]
+    assert inside["wildcards"] == ["*.acme.com"]
+    assert inside["networks"] == ["192.0.2.0/24"]
+    assert inside["path_limited"] == ["shop.acme.net/store/"]
+    assert inside["needs_human_review"] == ["acme.*"]
+    assert inside["non_network_assets"] == [
+        {"asset_type": "GOOGLE_PLAY_APP_ID", "asset_identifier": "com.acme.app"}]
+    outside = out["targets_out_of_scope"]
+    assert outside["hosts"] == ["blog.acme.com", "status.acme.com"]
+
+
+# ---- preflight ------------------------------------------------------------------
+GOOD = dict(weakness="cwe-639", severity_rating="high", title="IDOR on invoices",
+            vulnerability_information="Steps...", impact="Read any invoice")
+
+
+def test_preflight_ready_report():
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "https://api.acme.com/invoices/1", **GOOD)
+    assert out["ready"] is True, out
+    assert out["blockers"] == []
+    assert out["structured_scope_id"] == "101"
+    assert out["weakness_id"] == "55"
+    assert out["review_against_exclusions"][0]["category"] == "Self-XSS"
+
+
+def test_preflight_blocks_out_of_scope_asset():
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "blog.acme.com", **GOOD)
+    assert out["ready"] is False
+    assert any("not in scope" in b for b in out["blockers"])
+
+
+def test_preflight_blocks_missing_fields_and_unknown_weakness():
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "api.acme.com",
+        weakness="Clickjacking", severity_rating="urgent", title="",
+        vulnerability_information="x", impact="")
+    assert out["ready"] is False
+    text = " ".join(out["blockers"])
+    assert "'title'" in text and "'impact'" in text
+    assert "Clickjacking" in text
+    assert "severity_rating must be" in text
+
+
+def test_preflight_warns_on_severity_cap_and_no_bounty():
+    out = tools.preflight_report_logic(
+        _req_client(), FakeCache(), "acme", "vdp.acme.com",
+        **{**GOOD, "severity_rating": "critical"})
+    text = " ".join(out["warnings"])
+    assert "max_severity 'medium'" in text
+    assert "not eligible for bounty" in text
+    assert out["structured_scope_id"] == "102"
+
+
+def test_preflight_lists_possible_duplicates():
+    client = _req_client(hacktivity=[{"title": "Old IDOR", "url": "u",
+                                      "severity_rating": "high"}])
+    out = tools.preflight_report_logic(
+        client, FakeCache(), "acme", "api.acme.com", **GOOD)
+    assert out["possible_duplicates"][0]["title"] == "Old IDOR"
+    query = [c for c in client.calls if c[0] == "hacktivity"][0][1]
+    assert "team:acme" in query and "Insecure Direct Object Reference" in query
+
+
+def test_preflight_fails_closed_when_scope_unavailable():
+    class Broken(FakeClient):
+        def get_structured_scopes(self, handle):
+            raise HackerOneError("down", status=503)
+    out = tools.preflight_report_logic(
+        Broken(program=REQ_PROGRAM), FakeCache(), "acme", "api.acme.com", **GOOD)
+    assert out["ready"] is False
+
+
+# ---- program selection and bulk sync ---------------------------------------------
+PROGRAMS = [
+    {"handle": "priv", "name": "Private", "submission_state": "open",
+     "last_invitation_accepted_at_for_user": "2026-11-01T00:00:00Z"},
+    {"handle": "fav", "name": "Fav", "submission_state": "open", "bookmarked": True,
+     "offers_bounties": True},
+    {"handle": "pub", "name": "Public", "submission_state": "open",
+     "offers_bounties": True},
+    {"handle": "paused", "name": "Paused", "submission_state": "paused",
+     "last_invitation_accepted_at_for_user": "2026-10-01T00:00:00Z"},
+]
+
+
+def _handles(programs):
+    return [p["handle"] for p in programs]
+
+
+def test_select_programs():
+    assert _handles(tools.select_programs(PROGRAMS)) == ["priv", "fav", "pub"]
+    assert _handles(tools.select_programs(PROGRAMS, include_closed=True)) == [
+        "priv", "fav", "pub", "paused"]
+    assert _handles(tools.select_programs(PROGRAMS, "assigned")) == ["priv", "fav"]
+    assert _handles(tools.select_programs(PROGRAMS, "invited")) == ["priv"]
+    assert _handles(tools.select_programs(PROGRAMS, "invited",
+                                          include_closed=True)) == ["priv", "paused"]
+    assert _handles(tools.select_programs(PROGRAMS, "bookmarked")) == ["fav"]
+    assert _handles(tools.select_programs(PROGRAMS, "bounty")) == ["fav", "pub"]
+    assert _handles(tools.select_programs(PROGRAMS, handles=["pub", "paused"])) == [
+        "pub", "paused"]
+    with pytest.raises(ValueError):
+        tools.select_programs(PROGRAMS, "everything")
+    with pytest.raises(HackerOneError):
+        tools.select_programs(PROGRAMS, handles=["../x"])
+
+
+def test_filter_programs_logic_invited():
+    client = FakeClient(programs=PROGRAMS)
+    out = tools.filter_programs_logic(client, FakeCache(), invited=True)
+    assert _handles(out) == ["priv", "paused"]
+
+
+def test_sync_programs_logic_writes_files_and_index(tmp_path):
+    import json, os, stat
+    client = FakeClient(programs=PROGRAMS, scopes={"priv": REQ_SCOPES})
+    lines = []
+    summary = tools.sync_programs_logic(client, FakeCache(), tmp_path,
+                                        progress=lines.append)
+    assert summary["selected"] == 3 and summary["synced"] == 3
+    assert summary["failed"] == 0 and summary["accessible_programs"] == 4
+    req = tmp_path / "priv" / "requirements.json"
+    data = json.loads(req.read_text(encoding="utf-8"))
+    assert len(data["reportable_assets"]) == 2
+    assert data["targets_in_scope"]["wildcards"] == ["*.acme.com"]
+    assert stat.S_IMODE(os.stat(req).st_mode) == 0o600
+    index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+    assert _handles(index["programs"]) == ["priv", "fav", "pub"]
+    assert index["programs"][0]["in_scope_assets"] == 2
+    assert index["programs"][0]["in_scope_hosts"] == 2
+    assert index["programs"][0]["invited"] is True
+    assert len(lines) == 3
+    assert not (tmp_path / "paused").exists()  # closed programs are skipped
+
+
+def test_sync_programs_logic_is_resumable_and_force_refetches(tmp_path):
+    client = FakeClient(programs=PROGRAMS)
+    tools.sync_programs_logic(client, FakeCache(), tmp_path)
+    before = len([c for c in client.calls if c[0] == "scopes"])
+    again = tools.sync_programs_logic(client, FakeCache(), tmp_path)
+    assert again["fresh"] == 3 and again["synced"] == 0
+    assert len([c for c in client.calls if c[0] == "scopes"]) == before
+    forced = tools.sync_programs_logic(client, FakeCache(), tmp_path, force=True)
+    assert forced["synced"] == 3
+
+
+def test_sync_programs_logic_records_failure_and_continues(tmp_path):
+    class Flaky(FakeClient):
+        def get_structured_scopes(self, handle):
+            if handle == "priv":
+                raise HackerOneError("no access", status=404)
+            return []
+    summary = tools.sync_programs_logic(Flaky(programs=PROGRAMS), FakeCache(), tmp_path)
+    assert summary["failed"] == 1 and summary["synced"] == 2
+    import json
+    index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+    statuses = {p["handle"]: p["status"] for p in index["programs"]}
+    assert statuses == {"priv": "failed", "fav": "synced", "pub": "synced"}
+    assert not (tmp_path / "priv" / "requirements.json").exists()

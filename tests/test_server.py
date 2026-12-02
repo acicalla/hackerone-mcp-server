@@ -15,7 +15,7 @@ class FakeClient:
         self.state = state
 
     def list_programs(self):
-        return [{"handle": "acme"}]
+        return [{"handle": "acme", "submission_state": "open", "bookmarked": True}]
 
     def get_program(self, handle):
         return {"handle": handle, "name": "Acme", "submission_state": self.state,
@@ -26,6 +26,12 @@ class FakeClient:
                  "eligible_for_submission": True, "eligible_for_bounty": True}]
 
     def get_scope_exclusions(self, handle):
+        return []
+
+    def get_weaknesses(self, handle):
+        return []
+
+    def search_hacktivity(self, query_string, size=25, page=1):
         return []
 
 
@@ -83,7 +89,8 @@ def test_tool_surface_is_read_only_and_minimal(tmp_path):
                     "list_cwe_types", "search_directory"):
         assert removed not in names
     for required in ("get_engagement_rules", "check_in_scope",
-                     "snapshot_engagement_rules", "get_scope_exclusions"):
+                     "snapshot_engagement_rules", "get_scope_exclusions",
+                     "get_submission_requirements", "preflight_report"):
         assert required in names
     # nothing that could write to the account
     assert not any(word in name for name in names
@@ -138,3 +145,12 @@ def test_cli_rules_snapshot_writes_file(tmp_path, monkeypatch, capsys):
                         lambda: (cfg, FakeClient(), FakeCache()))
     assert main(["rules", "acme", "--snapshot"]) == 0
     assert len(list((tmp_path / "ev" / "acme").iterdir())) == 1
+
+
+def test_cli_sync_writes_requirements(tmp_path, monkeypatch, capsys):
+    _patch_runtime(monkeypatch, tmp_path, FakeClient())
+    out = tmp_path / "programs"
+    assert main(["sync", "--out", str(out)]) == 0
+    assert (out / "acme" / "requirements.json").exists()
+    assert (out / "index.json").exists()
+    assert '"synced": 1' in capsys.readouterr().out

@@ -197,12 +197,26 @@ def _matches(target: dict, pattern: dict, blocking: bool) -> bool:
 
 def _entry(scope: dict) -> dict:
     return {
+        "structured_scope_id": scope.get("id"),
         "asset_identifier": scope.get("asset_identifier"),
         "asset_type": scope.get("asset_type"),
         "eligible_for_bounty": scope.get("eligible_for_bounty"),
         "max_severity": scope.get("max_severity"),
         "instruction": scope.get("instruction"),
     }
+
+
+def most_specific(matches: list) -> Optional[dict]:
+    """The entry that governs a target matched by several: a concrete host or
+    address beats a wildcard or range, and on a tie the stricter entry (not
+    bounty eligible) wins, so the answer never overstates what applies."""
+    if not matches:
+        return None
+    def rank(entry: dict) -> tuple:
+        identifier = str(entry.get("asset_identifier") or "")
+        general = "*" in identifier or "/" in identifier.split("://")[-1].rstrip("/*")
+        return (general, bool(entry.get("eligible_for_bounty")))
+    return sorted(matches, key=rank)[0]
 
 
 # ------------------------------------------------------------------- decision
@@ -258,7 +272,9 @@ def check_target(target: Any, scopes: list, program: Optional[dict] = None) -> d
     elif result["matched_in_scope"]:
         result.update(in_scope=True, decision="in_scope",
                       reason="Target matches an in-scope asset.")
-        if not any(m.get("eligible_for_bounty") for m in result["matched_in_scope"]):
+        governing = most_specific(result["matched_in_scope"])
+        result["governing_asset"] = governing
+        if not governing.get("eligible_for_bounty"):
             result["notes"].append(
                 "In scope for submission, but not marked eligible for bounty.")
     elif needs_review:

@@ -18,6 +18,11 @@ for what changed and why.
 - **An evidence snapshot** (`snapshot_engagement_rules`): saves the rules with
   a timestamp and SHA-256, as a record of what the program allowed when you
   started.
+- **Bulk import** (`hackerone-mcp sync`): pulls every program your account can
+  access and writes each one's valid hosts, restrictions and submission
+  requirements to a file, unattended and inside the API rate limits.
+- **Submission requirements** (`get_submission_requirements`) and a
+  **pre-flight check** (`preflight_report`) for a drafted report.
 - Program discovery, your own reports, public disclosed reports for
   duplicate checks, and a report formatter.
 
@@ -102,6 +107,7 @@ Optional settings (same file or environment):
 | `H1_CACHE_TTL` | `3600` | Seconds for everything else (program list, disclosed reports) |
 | `H1_CACHE_DIR` | `~/.cache/hackerone-mcp` | Cache location (files are mode 0600) |
 | `H1_EVIDENCE_DIR` | `~/.local/share/hackerone-mcp/evidence` | Where rule snapshots are saved |
+| `H1_PROGRAMS_DIR` | `~/.local/share/hackerone-mcp/programs` | Where `sync` writes per-program files |
 
 ## Connect to Claude Code
 
@@ -126,12 +132,54 @@ hackerone-mcp rules <handle>              # engagement rules as JSON
 hackerone-mcp rules <handle> --snapshot   # also save a hashed copy as evidence
 ```
 
+## Import every program (bulk sync)
+
+```bash
+hackerone-mcp sync                      # every open program your account can access
+hackerone-mcp sync --select invited     # only programs you joined by invitation
+hackerone-mcp sync --select assigned    # invited or bookmarked
+hackerone-mcp sync --handles acme,beta  # specific programs
+```
+
+Other options: `--select bounty|bookmarked`, `--include-closed`, `--force`,
+`--max-age-hours N` (default 24), `--limit N`, `--out DIR`.
+
+It runs to completion on its own. Requests are spaced to HackerOne's
+documented limits (600 reads a minute; 50 a minute for structured scopes), so
+expect a little over a second per program. A program that fails is recorded
+and skipped. Programs synced within the last 24 hours are not fetched again,
+so an interrupted run can simply be restarted.
+
+Output, under `H1_PROGRAMS_DIR`:
+
+- `index.json`: one line per program with status, counts and file path.
+- `<handle>/requirements.json`, containing:
+  - `targets_in_scope`: `hosts`, `wildcards`, `networks`, `path_limited`,
+    plus `needs_human_review` (over-broad wildcards) and `non_network_assets`
+    (mobile apps, source code and so on)
+  - `targets_out_of_scope`: the same lists for excluded assets
+  - `reportable_assets`: each in-scope asset with its `structured_scope_id`,
+    bounty eligibility, `max_severity` and the program's instruction text
+  - `not_accepted`: out-of-scope assets and excluded report categories
+  - `accepted_weaknesses`: the weakness types the program recognises
+  - `policy`: the full policy text
+  - `program_flags` and `your_history`
+
+These files are a planning snapshot. Before sending traffic, use
+`check_in_scope` or `hackerone-mcp check`, which read current scope.
+
 ## Tools
 
 Authorization
 - `get_engagement_rules` — everything that defines what may be tested, in one call
 - `check_in_scope` — is a host / URL / IP / CIDR in scope (default deny)
 - `snapshot_engagement_rules` — save the rules with timestamp and SHA-256
+- `get_submission_requirements` — what a report must satisfy: reportable
+  assets and ids, severity caps, excluded categories, accepted weaknesses,
+  required fields, policy
+- `preflight_report` — check a drafted report against those requirements;
+  returns `ready`, `blockers`, `warnings`, the ids to file under, and public
+  reports that may be duplicates
 - `get_program_scopes` — structured scopes, split in / out of scope
 - `get_scope_exclusions` — report categories the program will not accept
 - `get_program` — full program details and policy
@@ -154,13 +202,32 @@ pip install pytest respx
 python -m pytest -q
 ```
 
-## Not yet verified against the live API
+## API coverage
 
-These were written from the Hacker API's documented paths and tested against
-mocked responses, not a real account:
+Checked against the Hacker API documentation at https://api.hackerone.com/
+on 2026-12-02.
 
-- `hackers/programs/{handle}/scope_exclusions`
-- `hackers/hacktivity` (response fields are passed through as returned)
+| Hacker API endpoint | Here |
+|---|---|
+| `GET /hackers/programs` | `list_programs`, `count_programs`, `filter_programs`, `rank_programs`, `sync` |
+| `GET /hackers/programs/{handle}` | `get_program`, `get_engagement_rules` |
+| `GET /hackers/programs/{handle}/structured_scopes` | `get_program_scopes`, `check_in_scope`, `search_scopes` |
+| `GET /hackers/programs/{handle}/scope_exclusions` | `get_scope_exclusions`, `get_engagement_rules` |
+| `GET /hackers/programs/{handle}/weaknesses` | `get_program_weaknesses`, `get_submission_requirements` |
+| `GET /hackers/hacktivity` | `search_disclosed_reports`, `preflight_report` |
+| `GET /hackers/me/reports`, `GET /hackers/reports/{id}` | `list_my_reports`, `get_report` |
+| `GET /hackers/payments/balance`, `/earnings`, `/payouts` | Left out on purpose (financial data) |
+| `POST /hackers/reports` | Left out on purpose (a person submits) |
+| `/hackers/report_intents` (create, read, update, delete, submit, attachments) | Left out on purpose (writes to your account) |
 
-Run `hackerone-mcp rules <handle>` and one `search_disclosed_reports` call
-against a real program before relying on them.
+The Hacker API has no endpoint for HackerOne Pentest engagements or for
+pending invitations. Private programs you have joined appear in the program
+list and can be selected with `--select invited`.
+
+The Customer API in the same documentation (`/customer-resources`) is for
+organizations that run programs and uses a different kind of token. A
+researcher account cannot use it.
+
+Everything here has been tested against mocked responses built from that
+documentation, not against a live account. Run `hackerone-mcp --check-auth`
+and `hackerone-mcp sync --limit 3` with your token before relying on it.

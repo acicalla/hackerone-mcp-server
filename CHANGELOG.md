@@ -36,6 +36,17 @@ found free of backdoors or data exfiltration.
 - `H1_SCOPE_TTL` (default 300 s) so scope data is fresher than other cache.
 - `H1_EVIDENCE_DIR`.
 
+- `hackerone-mcp sync`: unattended, resumable bulk import of every accessible
+  program's valid hosts, restrictions and submission requirements.
+- `get_submission_requirements` and `preflight_report` tools.
+- `filter_programs(invited=...)` for programs joined by invitation.
+- Request spacing to the documented rate limits (600 reads/min, 50/min for
+  structured scopes).
+- `get_report` and `search_disclosed_reports` now include related objects
+  (severity, weakness, bounties, program, summary).
+- When a wildcard and a specific entry both match a target, the specific
+  entry's terms (bounty eligibility, severity cap) are reported.
+
 ### Removed
 - `get_balance`, `list_earnings`: payment data is not needed for testing.
 - `raw_get`: a generic authenticated GET defeats a defined tool surface.

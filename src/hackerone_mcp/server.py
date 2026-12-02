@@ -66,6 +66,34 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
             client, cache, handle, config.evidence_dir, scope_ttl))
 
     @mcp.tool()
+    def get_submission_requirements(handle: str, refresh: bool = False):
+        """What a report to this program must satisfy, as far as the API
+        states it: assets you can file against (with their structured_scope_id,
+        bounty eligibility and max severity), what is not accepted
+        (out-of-scope assets and excluded categories), the weaknesses the
+        program recognises (with weakness_id), the fields a report needs, the
+        policy text, and your history with the program. Read this before
+        writing a report."""
+        return _safe(lambda: tools.submission_requirements_logic(
+            client, cache, handle, refresh, scope_ttl))
+
+    @mcp.tool()
+    def preflight_report(handle: str, asset: str, weakness: str = "",
+                         severity_rating: str = "", title: str = "",
+                         vulnerability_information: str = "", impact: str = ""):
+        """Check a drafted report against the program's stated requirements
+        before a person submits it: required fields present, asset in scope
+        and bounty-eligible, severity within the asset's cap, weakness on the
+        program's list, plus publicly disclosed reports that might be
+        duplicates and the excluded categories to compare against.
+        Returns `ready`, `blockers` and `warnings`, and the
+        structured_scope_id and weakness_id to file under. `ready` means no
+        mechanical blocker was found, not that the report will be accepted."""
+        return _safe(lambda: tools.preflight_report_logic(
+            client, cache, handle, asset, weakness, severity_rating, title,
+            vulnerability_information, impact, scope_ttl))
+
+    @mcp.tool()
     def get_program_scopes(handle: str, refresh: bool = False):
         """Structured scopes for a program, split into in scope and out of
         scope, with each asset's instruction text."""
@@ -110,13 +138,16 @@ def build_server(config=None, client=None, cache=None) -> FastMCP:
     def filter_programs(offers_bounties: Optional[bool] = None,
                         submission_state: Optional[str] = None,
                         bookmarked: Optional[bool] = None,
+                        invited: Optional[bool] = None,
                         refresh: bool = False):
         """List programs matching filters, compactly. Examples: all bounty
         programs (offers_bounties=true), only open programs
-        (submission_state="open"), your bookmarked programs (bookmarked=true).
-        Omitted filters are not applied."""
+        (submission_state="open"), your bookmarked programs (bookmarked=true),
+        programs you joined by invitation, i.e. private or assigned ones
+        (invited=true). Omitted filters are not applied."""
         return _safe(lambda: tools.filter_programs_logic(
-            client, cache, offers_bounties, submission_state, bookmarked, refresh))
+            client, cache, offers_bounties, submission_state, bookmarked,
+            refresh, invited))
 
     @mcp.tool()
     def search_scopes(query: str, asset_type: Optional[str] = None,
@@ -211,7 +242,47 @@ def _parser() -> argparse.ArgumentParser:
     rules.add_argument("--snapshot", action="store_true",
                        help="also save a timestamped, hashed copy to the "
                             "evidence folder")
+
+    sync = sub.add_parser(
+        "sync",
+        help="pull scope, restrictions and submission requirements for many "
+             "programs into files; runs unattended under the API rate limits")
+    sync.add_argument("--select", default="all",
+                      choices=["all", "assigned", "invited", "bookmarked", "bounty"],
+                      help="all = every program your account can access "
+                           "(default); assigned = invited or bookmarked")
+    sync.add_argument("--handles", default="",
+                      help="comma-separated handles; overrides --select")
+    sync.add_argument("--include-closed", action="store_true",
+                      help="also sync programs that are not open for submissions")
+    sync.add_argument("--out", default="", help="output folder "
+                      "(default: H1_PROGRAMS_DIR)")
+    sync.add_argument("--max-age-hours", type=float, default=24,
+                      help="skip programs synced more recently than this")
+    sync.add_argument("--force", action="store_true", help="re-fetch everything")
+    sync.add_argument("--limit", type=int, default=None)
     return parser
+
+
+def _cmd_sync(args) -> int:
+    try:
+        config, client, cache = _runtime()
+        handles = [h.strip() for h in args.handles.split(",") if h.strip()]
+        summary = tools.sync_programs_logic(
+            client, cache, args.out or config.programs_dir,
+            selector=args.select, handles=handles or None,
+            include_closed=args.include_closed,
+            max_age_hours=args.max_age_hours, force=args.force,
+            limit=args.limit,
+            progress=lambda message: print(message, file=sys.stderr, flush=True))
+    except ConfigError as exc:
+        print(f"Config error: {exc}", file=sys.stderr)
+        return 2
+    except (HackerOneError, ValueError) as exc:
+        print(f"Error: {getattr(exc, 'message', None) or exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, indent=2))
+    return 1 if summary["failed"] else 0
 
 
 def _runtime():
@@ -286,5 +357,7 @@ def main(argv: Optional[list] = None) -> int:
         return _cmd_check(args)
     if args.command == "rules":
         return _cmd_rules(args)
+    if args.command == "sync":
+        return _cmd_sync(args)
     build_server().run()
     return 0

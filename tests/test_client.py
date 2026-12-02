@@ -65,7 +65,7 @@ def test_429_retries_then_raises_after_exhausting():
     route = respx.get(f"{BASE}/hackers/programs").mock(return_value=httpx.Response(
         429, headers={"Retry-After": "30"}, json={}))
     client = HackerOneClient("u", "t", max_retries=2, max_retry_wait=30.0,
-                             sleep=waits.append)
+                             sleep=waits.append, min_interval=0)
     with pytest.raises(HackerOneError) as e:
         client.list_programs()
     assert e.value.status == 429
@@ -189,3 +189,67 @@ def test_client_has_no_write_or_payment_methods():
     for forbidden in ("post", "put", "patch", "delete", "get_balance",
                       "list_earnings"):
         assert forbidden not in names
+
+
+# ---- rate limiting -----------------------------------------------------------
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+        self.sleeps = []
+    def __call__(self):
+        return self.now
+    def sleep(self, seconds):
+        self.sleeps.append(round(seconds, 3))
+        self.now += seconds
+
+
+@respx.mock
+def test_requests_are_spaced_to_stay_under_read_limit():
+    respx.get(f"{BASE}/hackers/programs/acme").mock(return_value=httpx.Response(
+        200, json={"id": "1", "type": "program", "attributes": {"handle": "acme"}}))
+    clock = FakeClock()
+    client = HackerOneClient("u", "t", sleep=clock.sleep, clock=clock)
+    client.get_program("acme")
+    client.get_program("acme")
+    client.get_program("acme")
+    assert clock.sleeps == [0.11, 0.11]  # no wait before the first request
+
+
+@respx.mock
+def test_structured_scopes_are_spaced_to_50_per_minute():
+    respx.get(f"{BASE}/hackers/programs/acme/structured_scopes").mock(
+        return_value=httpx.Response(200, json={"data": [], "links": {}}))
+    clock = FakeClock()
+    client = HackerOneClient("u", "t", sleep=clock.sleep, clock=clock)
+    for _ in range(3):
+        client.get_structured_scopes("acme")
+    assert clock.sleeps == [1.25, 1.25]
+    assert 60 / 1.25 <= 50
+
+
+@respx.mock
+def test_get_report_includes_relationships():
+    respx.get(f"{BASE}/hackers/reports/42").mock(return_value=httpx.Response(
+        200, json={"data": {"id": "42", "type": "report",
+                            "attributes": {"title": "IDOR", "state": "triaged"},
+                            "relationships": {
+                                "severity": {"data": {"id": "9", "type": "severity",
+                                                      "attributes": {"rating": "high"}}},
+                                "bounties": {"data": [{"id": "3", "type": "bounty",
+                                                       "attributes": {"amount": "500"}}]}}}}))
+    report = HackerOneClient("u", "t").get_report("42")
+    assert report["title"] == "IDOR"
+    assert report["severity"]["rating"] == "high"
+    assert report["bounties"][0]["amount"] == "500"
+
+
+@respx.mock
+def test_hacktivity_includes_program_and_summary():
+    respx.get(f"{BASE}/hackers/hacktivity").mock(return_value=httpx.Response(
+        200, json={"data": [{"id": "5", "type": "hacktivity-item",
+                             "attributes": {"title": "IDOR"},
+                             "relationships": {
+                                 "program": {"data": {"id": "1", "type": "program",
+                                                      "attributes": {"handle": "acme"}}}}}]}))
+    out = HackerOneClient("u", "t").search_hacktivity("disclosed:true")
+    assert out[0]["program"]["handle"] == "acme"

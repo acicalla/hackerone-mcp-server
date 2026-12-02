@@ -38,10 +38,18 @@ def count_programs_logic(client, cache, refresh: bool = False) -> dict:
     return analysis.summarize_programs(programs)
 
 
+def _is_invited(program: dict) -> bool:
+    """True for programs you joined by accepting an invitation (private
+    programs and other engagements you were assigned to)."""
+    return bool(program.get("last_invitation_accepted_at_for_user"))
+
+
 def filter_programs_logic(client, cache, offers_bounties=None,
                           submission_state=None, bookmarked=None,
-                          refresh: bool = False) -> list:
+                          refresh: bool = False, invited=None) -> list:
     programs = cache.get_or_compute("programs", client.list_programs, refresh=refresh)
+    if invited is not None:
+        programs = [p for p in programs if _is_invited(p) == bool(invited)]
     return analysis.filter_programs(
         programs, offers_bounties=offers_bounties,
         submission_state=submission_state, bookmarked=bookmarked)
@@ -249,3 +257,346 @@ def search_disclosed_reports_logic(client, cache, query=None, severity=None,
         refresh=refresh)
     return {"content_notice": UNTRUSTED_NOTICE, "query_string": query_string,
             "page": page, "count": len(results), "results": results}
+
+
+# ------------------------------------------------- submission requirements
+SEVERITY_ORDER = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+# Fields of POST /hackers/reports in the Hacker API. This server never calls
+# it; the list tells the agent what a complete report must contain.
+REPORT_FIELDS_REQUIRED = [
+    "team_handle", "title", "vulnerability_information", "impact"]
+REPORT_FIELDS_RECOMMENDED = [
+    "severity_rating", "weakness_id", "structured_scope_id"]
+
+PROGRAM_FLAGS = ("offers_bounties", "triage_active", "open_scope",
+                 "gold_standard_safe_harbor", "allows_bounty_splitting",
+                 "fast_payments", "currency")
+YOUR_HISTORY = ("number_of_reports_for_user", "number_of_valid_reports_for_user",
+                "bounty_earned_for_user", "last_invitation_accepted_at_for_user")
+ASSET_FIELDS = ("asset_identifier", "asset_type", "eligible_for_bounty",
+                "max_severity", "instruction", "confidentiality_requirement",
+                "integrity_requirement", "availability_requirement", "reference")
+
+
+def _fetch_weaknesses(client, cache, handle: str, refresh: bool) -> list:
+    return cache.get_or_compute(
+        f"weaknesses:{handle}", lambda: client.get_weaknesses(handle),
+        refresh=refresh)
+
+
+def _target_lists(scopes: list, eligible: bool) -> dict:
+    """Machine-usable lists of what the asset entries cover, for loading into
+    a proxy scope or a gate. In-scope lists use network asset types only;
+    out-of-scope lists use every entry, since excluding too much is safe."""
+    hosts, wildcards, networks, urls, review, other = [], [], [], [], [], []
+    for scope in scopes:
+        if bool(scope.get("eligible_for_submission")) != eligible:
+            continue
+        asset_type = str(scope.get("asset_type") or "").upper()
+        patterns = scope_mod.parse_asset(scope.get("asset_identifier"))
+        if (eligible and asset_type not in scope_mod.NETWORK_ASSET_TYPES) or not patterns:
+            other.append({"asset_type": scope.get("asset_type"),
+                          "asset_identifier": scope.get("asset_identifier")})
+            continue
+        for pattern in patterns:
+            if pattern["kind"] == "net":
+                networks.append(str(pattern["network"]))
+            elif eligible and pattern.get("broad"):
+                review.append(pattern["raw"])
+            elif pattern["path_prefix"]:
+                urls.append(pattern["host"] + pattern["path_prefix"])
+            elif "*" in pattern["host"]:
+                wildcards.append(pattern["host"])
+            else:
+                hosts.append(pattern["host"])
+    out = {"hosts": sorted(set(hosts)), "wildcards": sorted(set(wildcards)),
+           "networks": sorted(set(networks)), "path_limited": sorted(set(urls)),
+           "non_network_assets": other}
+    if eligible:
+        out["needs_human_review"] = sorted(set(review))
+    return out
+
+
+def _reportable_asset(scope: dict) -> dict:
+    return {"structured_scope_id": scope.get("id"),
+            **{name: scope.get(name) for name in ASSET_FIELDS}}
+
+
+def submission_requirements_logic(client, cache, handle: str,
+                                  refresh: bool = False,
+                                  scope_ttl: Optional[int] = None) -> dict:
+    """What a report to this program has to satisfy, as far as the API states
+    it: where it may be filed, what is not accepted, which weaknesses the
+    program recognises, severity caps, and the fields a report needs."""
+    rules = engagement_rules_logic(client, cache, handle, refresh, scope_ttl)
+    handle = rules["handle"]
+    program = _fetch_program(client, cache, handle, False, scope_ttl) or {}
+    try:
+        weaknesses = _fetch_weaknesses(client, cache, handle, refresh)
+        weaknesses_error = None
+    except HackerOneError as exc:
+        weaknesses, weaknesses_error = [], exc.message
+    out = {
+        "content_notice": UNTRUSTED_NOTICE,
+        "handle": handle,
+        "name": rules["name"],
+        "fetched_at": rules["fetched_at"],
+        "accepting_submissions": rules["testing_allowed"],
+        "submission_state": rules["submission_state"],
+        "program_flags": {name: program.get(name) for name in PROGRAM_FLAGS},
+        "your_history": {name: program.get(name) for name in YOUR_HISTORY},
+        "report_fields_required": REPORT_FIELDS_REQUIRED,
+        "report_fields_recommended": REPORT_FIELDS_RECOMMENDED,
+        "targets_in_scope": _target_lists(rules["in_scope"], True),
+        "targets_out_of_scope": _target_lists(rules["out_of_scope"], False),
+        "reportable_assets": [_reportable_asset(s) for s in rules["in_scope"]],
+        "not_accepted": {
+            "out_of_scope_assets": [_reportable_asset(s)
+                                    for s in rules["out_of_scope"]],
+            "excluded_categories": rules["scope_exclusions"],
+        },
+        "accepted_weaknesses": [
+            {"weakness_id": w.get("id"), "name": w.get("name"),
+             "external_id": w.get("external_id")} for w in weaknesses],
+        "policy": rules["policy"],
+        "notes": [
+            POLICY_REMINDER,
+            "The policy text is the authority on report format, proof "
+            "required, disclosure rules and anything the program asks for "
+            "beyond these fields.",
+            "HackerOne's platform-wide standards (code of conduct, core "
+            "ineligible findings, disclosure guidelines) are not available "
+            "through the API and also apply.",
+        ],
+    }
+    if program.get("open_scope"):
+        out["notes"].append(
+            "This program is marked open_scope: it may accept findings on "
+            "assets it owns that are not listed. check_in_scope still only "
+            "approves listed assets; anything else needs your decision.")
+    if weaknesses_error:
+        out["accepted_weaknesses_error"] = weaknesses_error
+    if "scope_exclusions_error" in rules:
+        out["scope_exclusions_error"] = rules["scope_exclusions_error"]
+    return out
+
+
+def _match_weakness(weakness: str, weaknesses: list) -> Optional[dict]:
+    wanted = str(weakness or "").strip().lower()
+    if not wanted:
+        return None
+    for w in weaknesses:
+        candidates = {str(w.get("id") or "").lower(),
+                      str(w.get("name") or "").lower(),
+                      str(w.get("external_id") or "").lower()}
+        if wanted in candidates:
+            return w
+    return None
+
+
+def preflight_report_logic(client, cache, handle: str, asset: str,
+                           weakness: str = "", severity_rating: str = "",
+                           title: str = "", vulnerability_information: str = "",
+                           impact: str = "",
+                           scope_ttl: Optional[int] = None) -> dict:
+    """Check a drafted report against what the program states it accepts.
+    `ready` means no blocker was found by these mechanical checks. It is not
+    a prediction that the report will be accepted."""
+    blockers, warnings = [], []
+    result = {"ready": False, "handle": str(handle or ""), "blockers": blockers,
+              "warnings": warnings, "structured_scope_id": None,
+              "weakness_id": None, "possible_duplicates": [],
+              "review_against_exclusions": []}
+
+    for name, value in (("title", title),
+                        ("vulnerability_information", vulnerability_information),
+                        ("impact", impact)):
+        if not str(value or "").strip():
+            blockers.append(f"Required field '{name}' is empty.")
+
+    scope_result = check_in_scope_logic(client, cache, handle, asset,
+                                        refresh=True, scope_ttl=scope_ttl)
+    result["scope_decision"] = scope_result.get("decision")
+    if scope_result.get("in_scope") is not True:
+        blockers.append(
+            f"Asset is not in scope ({scope_result.get('decision')}): "
+            f"{scope_result.get('reason')}")
+        return result
+    handle = scope_result["handle"]
+    result["handle"] = handle
+    # When a wildcard and a specific entry both match, the specific one
+    # carries the terms (bounty eligibility, severity cap) that apply.
+    best = scope_mod.most_specific(scope_result["matched_in_scope"])
+    result["structured_scope_id"] = best.get("structured_scope_id")
+    result["matched_asset"] = best
+    if not best.get("eligible_for_bounty"):
+        warnings.append("This asset accepts reports but is not eligible for bounty.")
+
+    severity = str(severity_rating or "").strip().lower()
+    cap = str(best.get("max_severity") or "").strip().lower()
+    if not severity:
+        warnings.append("No severity_rating given.")
+    elif severity not in SEVERITY_ORDER:
+        blockers.append(
+            "severity_rating must be one of none, low, medium, high, critical.")
+    elif cap in SEVERITY_ORDER and SEVERITY_ORDER[severity] > SEVERITY_ORDER[cap]:
+        warnings.append(
+            f"Severity '{severity}' is above this asset's max_severity '{cap}'; "
+            "expect it to be capped.")
+
+    try:
+        weaknesses = _fetch_weaknesses(client, cache, handle, False)
+    except HackerOneError as exc:
+        weaknesses = []
+        warnings.append(f"Could not load the program's weaknesses: {exc.message}")
+    matched = _match_weakness(weakness, weaknesses)
+    if matched:
+        result["weakness_id"] = matched.get("id")
+        result["weakness_name"] = matched.get("name")
+    elif not str(weakness or "").strip():
+        warnings.append("No weakness given; choose one the program lists.")
+    elif weaknesses:
+        blockers.append(
+            f"Weakness '{weakness}' is not in this program's weakness list. "
+            "Use get_submission_requirements to see the accepted ones.")
+
+    try:
+        exclusions = _fetch_exclusions(client, cache, handle, False, scope_ttl)
+        result["review_against_exclusions"] = exclusions
+        if exclusions:
+            warnings.append(
+                f"The program lists {len(exclusions)} excluded categories. "
+                "Compare the finding against review_against_exclusions; this "
+                "cannot be checked mechanically.")
+    except HackerOneError as exc:
+        warnings.append(f"Could not load scope exclusions: {exc.message}")
+
+    try:
+        cwe_name = (matched or {}).get("name")
+        dupes = search_disclosed_reports_logic(
+            client, cache, program=handle, cwe=cwe_name, size=10)
+        result["possible_duplicates"] = [
+            {"title": r.get("title"), "url": r.get("url"),
+             "severity_rating": r.get("severity_rating"),
+             "disclosed_at": r.get("disclosed_at")}
+            for r in dupes["results"]]
+        warnings.append(
+            "possible_duplicates lists only publicly disclosed reports. Most "
+            "duplicates are undisclosed and cannot be seen in advance.")
+    except HackerOneError as exc:
+        warnings.append(f"Could not search disclosed reports: {exc.message}")
+
+    result["content_notice"] = UNTRUSTED_NOTICE
+    result["ready"] = not blockers
+    return result
+
+
+# ----------------------------------------------------------------- bulk sync
+def select_programs(programs: list, selector: str = "all",
+                    handles: Optional[list] = None,
+                    include_closed: bool = False) -> list:
+    """Pick programs for a bulk sync.
+      all        every program the account can access (default)
+      assigned   invited (private / assigned) or bookmarked programs
+      invited    programs joined through an invitation
+      bookmarked programs you bookmarked
+      bounty     programs that pay bounties
+    Closed or paused programs are skipped unless include_closed is set."""
+    if handles:
+        wanted = {validate_handle(h) for h in handles}
+        return [p for p in programs if p.get("handle") in wanted]
+    tests = {
+        "assigned": lambda p: _is_invited(p) or bool(p.get("bookmarked")),
+        "invited": _is_invited,
+        "bookmarked": lambda p: bool(p.get("bookmarked")),
+        "bounty": lambda p: bool(p.get("offers_bounties")),
+        "all": lambda p: True,
+    }
+    if selector not in tests:
+        raise ValueError(f"Unknown selector '{selector}'.")
+    chosen = [p for p in programs if p.get("handle") and tests[selector](p)]
+    if not include_closed:
+        chosen = [p for p in chosen if p.get("submission_state") == "open"]
+    return chosen
+
+
+def _write_private_json(path: Path, payload) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(payload, out, indent=2, sort_keys=True, ensure_ascii=False,
+                  default=str)
+    os.replace(tmp, path)
+
+
+def sync_programs_logic(client, cache, out_dir, selector: str = "all",
+                        handles: Optional[list] = None,
+                        include_closed: bool = False, max_age_hours: float = 24,
+                        force: bool = False, limit: Optional[int] = None,
+                        progress=None, now=None) -> dict:
+    """Pull scope, restrictions and submission requirements for many programs
+    into `<out_dir>/<handle>/requirements.json`, plus an `index.json`.
+
+    Runs to completion on its own: requests are spaced to the API's rate
+    limits by the client, a failure on one program is recorded and skipped,
+    and programs synced within `max_age_hours` are not fetched again, so an
+    interrupted run can simply be started again."""
+    import time as _time
+    now = now or _time.time
+    say = progress or (lambda message: None)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(out_dir, 0o700)
+    except OSError:
+        pass
+    programs = cache.get_or_compute("programs", client.list_programs, refresh=True)
+    chosen = select_programs(programs, selector, handles, include_closed)
+    if limit is not None:
+        chosen = chosen[:limit]
+    index, counts = [], {"synced": 0, "fresh": 0, "failed": 0}
+    for position, program in enumerate(chosen, 1):
+        handle = program.get("handle")
+        entry = {"handle": handle, "name": program.get("name"),
+                 "submission_state": program.get("submission_state"),
+                 "offers_bounties": program.get("offers_bounties"),
+                 "invited": _is_invited(program),
+                 "bookmarked": bool(program.get("bookmarked"))}
+        try:
+            handle = validate_handle(handle)
+            path = out_dir / handle / "requirements.json"
+            fresh = (not force and path.exists()
+                     and now() - path.stat().st_mtime < max_age_hours * 3600)
+            if fresh:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                counts["fresh"] += 1
+                status = "fresh"
+            else:
+                data = submission_requirements_logic(
+                    client, cache, handle, refresh=True)
+                _write_private_json(path, data)
+                counts["synced"] += 1
+                status = "synced"
+            entry.update(
+                status=status, file=str(path), fetched_at=data.get("fetched_at"),
+                in_scope_assets=len(data.get("reportable_assets") or []),
+                in_scope_hosts=len((data.get("targets_in_scope") or {}).get("hosts") or [])
+                + len((data.get("targets_in_scope") or {}).get("wildcards") or []),
+                out_of_scope_assets=len(
+                    (data.get("not_accepted") or {}).get("out_of_scope_assets") or []),
+                excluded_categories=len(
+                    (data.get("not_accepted") or {}).get("excluded_categories") or []))
+        except Exception as exc:  # noqa: BLE001 - one program must not stop the run
+            counts["failed"] += 1
+            entry.update(status="failed",
+                         error=getattr(exc, "message", None) or str(exc))
+        index.append(entry)
+        say(f"[{position}/{len(chosen)}] {handle}: {entry['status']}")
+        _write_private_json(out_dir / "index.json", {
+            "selector": "handles" if handles else selector,
+            "programs": index, **counts})
+    return {"out_dir": str(out_dir), "selected": len(chosen),
+            "accessible_programs": len(programs), **counts,
+            "index": str(out_dir / "index.json")}

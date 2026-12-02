@@ -227,3 +227,16 @@ def test_parse_asset_handles_lists_schemes_ports_and_noise():
     assert parse_asset("All company owned assets") == []
     assert parse_asset(None) == []
     assert parse_asset("192.0.2.0/24")[0]["kind"] == "net"
+
+
+def test_specific_entry_governs_over_wildcard():
+    scopes = [asset("*.acme.com", asset_type="WILDCARD", bounty=True,
+                    max_severity="critical"),
+              asset("vdp.acme.com", bounty=False, max_severity="medium")]
+    result = decide("vdp.acme.com", scopes=scopes)
+    assert result["in_scope"] is True
+    assert result["governing_asset"]["asset_identifier"] == "vdp.acme.com"
+    assert any("not marked eligible for bounty" in n for n in result["notes"])
+    other = decide("api.acme.com", scopes=scopes)
+    assert other["governing_asset"]["asset_identifier"] == "*.acme.com"
+    assert not any("bounty" in n for n in other["notes"])

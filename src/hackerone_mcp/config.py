@@ -11,6 +11,7 @@ class ConfigError(Exception):
 DEFAULT_ENV_FILE = Path.home() / ".config" / "hackerone-mcp" / "env"
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "hackerone-mcp"
 DEFAULT_EVIDENCE_DIR = Path.home() / ".local" / "share" / "hackerone-mcp" / "evidence"
+DEFAULT_PROGRAMS_DIR = Path.home() / ".local" / "share" / "hackerone-mcp" / "programs"
 
 
 @dataclass
@@ -23,6 +24,7 @@ class Config:
     # their own, much shorter, freshness window than the program list.
     scope_ttl: int = 300
     evidence_dir: Path = field(default_factory=lambda: DEFAULT_EVIDENCE_DIR)
+    programs_dir: Path = field(default_factory=lambda: DEFAULT_PROGRAMS_DIR)
 
 
 def _load_env_file(path: Path, target: dict) -> None:
@@ -68,6 +70,8 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     cache_ttl = int(env.get("H1_CACHE_TTL") or 3600)
     scope_ttl = int(env.get("H1_SCOPE_TTL") or 300)
     evidence_dir = Path(env.get("H1_EVIDENCE_DIR") or DEFAULT_EVIDENCE_DIR)
+    programs_dir = Path(env.get("H1_PROGRAMS_DIR") or DEFAULT_PROGRAMS_DIR)
     return Config(username=username, api_token=api_token,
                   cache_dir=cache_dir, cache_ttl=cache_ttl,
-                  scope_ttl=scope_ttl, evidence_dir=evidence_dir)
+                  scope_ttl=scope_ttl, evidence_dir=evidence_dir,
+                  programs_dir=programs_dir)
