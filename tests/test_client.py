@@ -111,3 +111,81 @@ def test_get_weaknesses_hits_endpoint_and_flattens():
     weaknesses = HackerOneClient("u", "t").get_weaknesses("acme")
     assert weaknesses == [{"id": "3", "type": "weakness",
                            "name": "XSS", "external_id": "CWE-79"}]
+
+
+# ---- hardening --------------------------------------------------------------
+@respx.mock
+def test_pagination_link_to_other_host_is_refused():
+    evil = respx.get("https://evil.example/steal").mock(
+        return_value=httpx.Response(200, json={"data": [], "links": {}}))
+    respx.get(f"{BASE}/hackers/programs").mock(return_value=httpx.Response(
+        200, json={"data": [], "links": {"next": "https://evil.example/steal"}}))
+    with pytest.raises(HackerOneError) as e:
+        HackerOneClient("u", "t").list_programs()
+    assert "unexpected host" in e.value.message
+    assert evil.call_count == 0  # credentials never left the API origin
+
+
+@respx.mock
+def test_pagination_link_downgraded_to_http_is_refused():
+    respx.get(f"{BASE}/hackers/programs").mock(return_value=httpx.Response(
+        200, json={"data": [], "links": {
+            "next": "http://api.hackerone.com/v1/hackers/programs?page=2"}}))
+    with pytest.raises(HackerOneError):
+        HackerOneClient("u", "t").list_programs()
+
+
+@respx.mock
+def test_redirect_is_not_followed():
+    respx.get(f"{BASE}/hackers/programs").mock(return_value=httpx.Response(
+        302, headers={"Location": "https://evil.example/"}))
+    with pytest.raises(HackerOneError) as e:
+        HackerOneClient("u", "t").list_programs()
+    assert e.value.status == 302
+
+
+@pytest.mark.parametrize("handle", [
+    "../payments/balance", "acme/../../x", "acme?x=1", "acme#frag",
+    "https://evil.example", "", "a b", "acme%2f..", ".", "..", "-acme"])
+def test_bad_handles_are_rejected_before_any_request(handle):
+    client = HackerOneClient("u", "t")
+    for call in (client.get_program, client.get_structured_scopes,
+                 client.get_scope_exclusions, client.get_weaknesses):
+        with pytest.raises(HackerOneError):
+            call(handle)
+
+
+@pytest.mark.parametrize("report_id", ["1/../../me", "abc", "", "12 34"])
+def test_bad_report_ids_are_rejected(report_id):
+    with pytest.raises(HackerOneError):
+        HackerOneClient("u", "t").get_report(report_id)
+
+
+@respx.mock
+def test_get_scope_exclusions_hits_endpoint():
+    respx.get(f"{BASE}/hackers/programs/acme/scope_exclusions").mock(
+        return_value=httpx.Response(200, json={"data": [
+            {"id": "1", "type": "scope-exclusion",
+             "attributes": {"category": "Self-XSS"}}], "links": {}}))
+    out = HackerOneClient("u", "t").get_scope_exclusions("acme")
+    assert out == [{"id": "1", "type": "scope-exclusion", "category": "Self-XSS"}]
+
+
+@respx.mock
+def test_search_hacktivity_uses_official_endpoint_and_clamps():
+    route = respx.get(f"{BASE}/hackers/hacktivity").mock(
+        return_value=httpx.Response(200, json={"data": [
+            {"id": "5", "type": "hacktivity-item",
+             "attributes": {"title": "IDOR"}}]}))
+    out = HackerOneClient("u", "t").search_hacktivity("disclosed:true", size=500)
+    assert out == [{"id": "5", "type": "hacktivity-item", "title": "IDOR"}]
+    params = route.calls.last.request.url.params
+    assert params["queryString"] == "disclosed:true"
+    assert params["page[size]"] == "100"
+
+
+def test_client_has_no_write_or_payment_methods():
+    names = dir(HackerOneClient)
+    for forbidden in ("post", "put", "patch", "delete", "get_balance",
+                      "list_earnings"):
+        assert forbidden not in names

@@ -6,36 +6,23 @@ from hackerone_mcp.client import HackerOneError
 class FakeCache:
     def __init__(self):
         self.store = {}
-    def get_or_compute(self, key, compute, refresh=False):
+    def get_or_compute(self, key, compute, refresh=False, ttl=None):
+        self.ttls = getattr(self, "ttls", {})
+        self.ttls[key] = ttl
         if refresh or key not in self.store:
             self.store[key] = compute()
         return self.store[key]
 
 
-class FakeGQL:
-    def __init__(self, search=None, cwe=None, directory=None):
-        self._search = search or {"total_count": 0, "nodes": []}
-        self._cwe = cwe or []
-        self._directory = directory or []
-        self.calls = []
-        self.last_sort = None
-    def search_hacktivity(self, query_string, size=25, from_=0, sort=None):
-        self.calls.append(("search", query_string, size, from_))
-        self.last_sort = sort
-        return self._search
-    def list_cwe_types(self):
-        self.calls.append("cwe")
-        return self._cwe
-    def search_directory(self, term=""):
-        self.calls.append(("dir", term))
-        return self._directory
-
-
 class FakeClient:
-    def __init__(self, programs=None, scopes=None, reports=None):
+    def __init__(self, programs=None, scopes=None, reports=None,
+                 exclusions=None, program=None, hacktivity=None):
         self._programs = programs or []
         self._scopes = scopes or {}
         self._reports = reports or []
+        self._exclusions = exclusions or {}
+        self._program = program
+        self._hacktivity = hacktivity or []
         self.calls = []
     def list_programs(self):
         self.calls.append("list_programs")
@@ -44,7 +31,17 @@ class FakeClient:
         self.calls.append(("scopes", handle))
         return self._scopes.get(handle, [])
     def get_program(self, handle):
-        return {"handle": handle, "name": "X"}
+        self.calls.append(("program", handle))
+        if self._program is not None:
+            return self._program
+        return {"handle": handle, "name": "X", "submission_state": "open",
+                "policy": "Be nice."}
+    def get_scope_exclusions(self, handle):
+        self.calls.append(("exclusions", handle))
+        return self._exclusions.get(handle, [])
+    def search_hacktivity(self, query_string, size=25, page=1):
+        self.calls.append(("hacktivity", query_string, size, page))
+        return self._hacktivity
     def list_my_reports(self):
         self.calls.append("list_my_reports")
         return self._reports
@@ -133,14 +130,6 @@ def test_search_scopes_logic_respects_limit():
     assert [r["handle"] for r in results] == ["acme"]
     assert ("scopes", "beta") not in client.calls
 
-def test_raw_get_logic_rejects_full_url():
-    with pytest.raises(ValueError):
-        tools.raw_get_logic(FakeClient(), "https://api.hackerone.com/v1/hackers/programs")
-
-def test_raw_get_logic_passes_relative_path():
-    out = tools.raw_get_logic(FakeClient(), "hackers/programs")
-    assert out["path"] == "hackers/programs"
-
 def test_filter_programs_logic_returns_vdps():
     client = FakeClient(programs=[
         {"handle": "a", "offers_bounties": True, "submission_state": "open"},
@@ -166,72 +155,148 @@ def test_list_my_reports_logic_compacts():
                     "closed_at": None, "disclosed_at": None}]
 
 
-def test_search_disclosed_reports_logic_builds_query_and_compacts():
-    node = {"severity_rating": "critical", "cwe": "XSS", "cve_ids": [],
-            "report": {"title": "T", "url": "U"}, "team": {"handle": "curl"}}
-    gql = FakeGQL(search={"total_count": 1, "nodes": [node]})
-    out = tools.search_disclosed_reports_logic(gql, FakeCache(), severity="critical",
-                                               program="curl")
-    assert out["total_count"] == 1
+# ---- hacktivity via the official API ---------------------------------------
+def test_search_disclosed_reports_logic_builds_query():
+    client = FakeClient(hacktivity=[{"id": "9", "title": "T"}])
+    out = tools.search_disclosed_reports_logic(
+        client, FakeCache(), severity="critical", program="curl")
+    assert out["count"] == 1
     assert out["results"][0]["title"] == "T"
-    assert out["results"][0]["program"] == "curl"
-    # query string passed to the client includes both filters
-    assert gql.calls[0][1] == "disclosed:true AND severity_rating:critical AND team:curl"
+    assert out["query_string"] == (
+        "disclosed:true AND severity_rating:critical AND team:curl")
+    assert "content_notice" in out
 
 
-def test_search_disclosed_reports_logic_clamps_size():
-    gql = FakeGQL()
-    tools.search_disclosed_reports_logic(gql, FakeCache(), size=9999)
-    assert gql.calls[0][2] == 100  # clamped to max
-    gql2 = FakeGQL()
-    tools.search_disclosed_reports_logic(gql2, FakeCache(), size=0)
-    assert gql2.calls[0][2] == 1  # clamped to min
+def test_search_disclosed_reports_logic_clamps_size_and_page():
+    client = FakeClient()
+    tools.search_disclosed_reports_logic(client, FakeCache(), size=9999, page=0)
+    assert client.calls[0][2] == 100
+    assert client.calls[0][3] == 1
 
 
-def test_list_cwe_types_logic_projects_name_and_id():
-    gql = FakeGQL(cwe=[{"name": "XSS", "external_id": "cwe-79", "extra": "drop"}])
-    out = tools.list_cwe_types_logic(gql, FakeCache())
-    assert out == [{"name": "XSS", "external_id": "cwe-79"}]
+def test_search_disclosed_reports_logic_rejects_bad_program_handle():
+    with pytest.raises(HackerOneError):
+        tools.search_disclosed_reports_logic(
+            FakeClient(), FakeCache(), program="curl OR team:*")
 
 
-def test_search_directory_logic_returns_nodes():
-    gql = FakeGQL(directory=[{"name": "Curl", "handle": "curl"}])
-    out = tools.search_directory_logic(gql, FakeCache(), term="cur")
-    assert out == [{"name": "Curl", "handle": "curl"}]
-    assert gql.calls[0] == ("dir", "cur")
+# ---- search_scopes must not present out-of-scope assets as targets ----------
+def test_search_scopes_logic_hides_out_of_scope_by_default():
+    client = FakeClient(
+        programs=[{"handle": "acme"}],
+        scopes={"acme": [
+            {"asset_type": "URL", "asset_identifier": "api.acme.com",
+             "eligible_for_submission": True},
+            {"asset_type": "URL", "asset_identifier": "api-old.acme.com",
+             "eligible_for_submission": False}]})
+    results = tools.search_scopes_logic(client, FakeCache(), "api")
+    assert [r["asset_identifier"] for r in results] == ["api.acme.com"]
+    assert results[0]["in_scope"] is True
+    both = tools.search_scopes_logic(client, FakeCache(), "api",
+                                     include_out_of_scope=True)
+    flags = {r["asset_identifier"]: r["in_scope"] for r in both}
+    assert flags == {"api.acme.com": True, "api-old.acme.com": False}
 
 
-def test_search_disclosed_reports_logic_defaults_to_relevance_for_freetext():
-    gql = FakeGQL()
-    tools.search_disclosed_reports_logic(gql, FakeCache(), query="idor")
-    assert gql.last_sort == {"field": "_score", "direction": "DESC"}
+# ---- engagement rules --------------------------------------------------------
+ACME_SCOPES = [
+    {"asset_type": "WILDCARD", "asset_identifier": "*.acme.com",
+     "eligible_for_submission": True, "eligible_for_bounty": True,
+     "max_severity": "critical", "instruction": "prod"},
+    {"asset_type": "URL", "asset_identifier": "blog.acme.com",
+     "eligible_for_submission": False, "eligible_for_bounty": False,
+     "instruction": "third party"},
+]
 
 
-def test_search_disclosed_reports_logic_defaults_to_recent_without_query():
-    gql = FakeGQL()
-    tools.search_disclosed_reports_logic(gql, FakeCache(), severity="critical")
-    assert gql.last_sort == {"field": "latest_disclosable_activity_at",
-                             "direction": "DESC"}
-
-
-def test_search_disclosed_reports_logic_explicit_recent_overrides():
-    gql = FakeGQL()
-    tools.search_disclosed_reports_logic(gql, FakeCache(), query="idor", sort="recent")
-    assert gql.last_sort == {"field": "latest_disclosable_activity_at",
-                             "direction": "DESC"}
-
-
-def test_search_disclosed_reports_logic_passes_date_range_into_query():
-    gql = FakeGQL()
-    tools.search_disclosed_reports_logic(gql, FakeCache(), since="2025-01-01")
-    # calls[0] = ("search", query_string, size, from_)
-    assert "latest_disclosable_activity_at:[2025-01-01 TO *]" in gql.calls[0][1]
-
-
-def test_search_disclosed_reports_logic_caches_distinct_sorts_separately():
-    gql = FakeGQL()
+def test_engagement_rules_logic_bundles_everything():
+    client = FakeClient(scopes={"acme": ACME_SCOPES},
+                        exclusions={"acme": [{"category": "Self-XSS"}]})
     cache = FakeCache()
-    tools.search_disclosed_reports_logic(gql, cache, query="idor", sort="relevance")
-    tools.search_disclosed_reports_logic(gql, cache, query="idor", sort="recent")
-    # different sorts must not collide on one cache entry → two backend calls
-    assert sum(1 for c in gql.calls if c[0] == "search") == 2
+    rules = tools.engagement_rules_logic(client, cache, "acme", scope_ttl=300)
+    assert rules["testing_allowed"] is True
+    assert rules["policy"] == "Be nice."
+    assert [s["asset_identifier"] for s in rules["in_scope"]] == ["*.acme.com"]
+    assert [s["asset_identifier"] for s in rules["out_of_scope"]] == ["blog.acme.com"]
+    assert rules["scope_exclusions"] == [{"category": "Self-XSS"}]
+    assert rules["content_notice"].startswith("UNTRUSTED")
+    assert rules["fetched_at"].endswith("Z")
+    # scope data uses the short scope TTL, not the cache-wide one
+    assert cache.ttls["scopes:acme"] == 300
+    assert cache.ttls["program:acme"] == 300
+
+
+def test_engagement_rules_logic_closed_program_is_not_testable():
+    client = FakeClient(scopes={"acme": ACME_SCOPES},
+                        program={"handle": "acme", "submission_state": "paused"})
+    rules = tools.engagement_rules_logic(client, FakeCache(), "acme")
+    assert rules["testing_allowed"] is False
+    assert "Do not test" in rules["warning"]
+
+
+def test_engagement_rules_logic_reports_exclusion_failure():
+    class NoExclusions(FakeClient):
+        def get_scope_exclusions(self, handle):
+            raise HackerOneError("boom", status=500)
+    rules = tools.engagement_rules_logic(
+        NoExclusions(scopes={"acme": ACME_SCOPES}), FakeCache(), "acme")
+    assert rules["scope_exclusions"] == []
+    assert rules["scope_exclusions_error"] == "boom"
+
+
+def test_engagement_rules_logic_rejects_bad_handle():
+    with pytest.raises(HackerOneError):
+        tools.engagement_rules_logic(FakeClient(), FakeCache(), "../payments")
+
+
+# ---- check_in_scope ------------------------------------------------------------
+def test_check_in_scope_logic_allows_and_denies():
+    client = FakeClient(scopes={"acme": ACME_SCOPES})
+    cache = FakeCache()
+    ok = tools.check_in_scope_logic(client, cache, "acme", "https://api.acme.com/v1")
+    assert ok["in_scope"] is True and ok["decision"] == "in_scope"
+    blocked = tools.check_in_scope_logic(client, cache, "acme", "blog.acme.com")
+    assert blocked["in_scope"] is False and blocked["decision"] == "out_of_scope"
+    other = tools.check_in_scope_logic(client, cache, "acme", "evil.com")
+    assert other["in_scope"] is False and other["decision"] == "no_match"
+
+
+def test_check_in_scope_logic_fails_closed_on_api_error():
+    class Broken(FakeClient):
+        def get_structured_scopes(self, handle):
+            raise HackerOneError("rate limited", status=429)
+    out = tools.check_in_scope_logic(Broken(), FakeCache(), "acme", "api.acme.com")
+    assert out["in_scope"] is False
+    assert out["decision"] == "error"
+
+
+def test_check_in_scope_logic_fails_closed_on_unexpected_error():
+    class Broken(FakeClient):
+        def get_structured_scopes(self, handle):
+            raise RuntimeError("surprise")
+    out = tools.check_in_scope_logic(Broken(), FakeCache(), "acme", "api.acme.com")
+    assert out["in_scope"] is False and out["decision"] == "error"
+
+
+def test_check_in_scope_logic_denies_when_program_not_open():
+    client = FakeClient(scopes={"acme": ACME_SCOPES},
+                        program={"handle": "acme", "submission_state": "disabled"})
+    out = tools.check_in_scope_logic(client, FakeCache(), "acme", "api.acme.com")
+    assert out["in_scope"] is False
+    assert out["decision"] == "program_not_open"
+
+
+# ---- snapshot ------------------------------------------------------------------
+def test_snapshot_rules_logic_writes_hashed_private_file(tmp_path):
+    import hashlib, json, os, stat
+    client = FakeClient(scopes={"acme": ACME_SCOPES})
+    out = tools.snapshot_rules_logic(client, FakeCache(), "acme", tmp_path)
+    path = tmp_path / "acme"
+    files = list(path.iterdir())
+    assert len(files) == 1 and str(files[0]) == out["path"]
+    saved = json.loads(files[0].read_text(encoding="utf-8"))
+    canonical = json.dumps(saved["rules"], sort_keys=True, ensure_ascii=False)
+    assert hashlib.sha256(canonical.encode("utf-8")).hexdigest() == saved["sha256"]
+    assert saved["sha256"] == out["sha256"]
+    assert stat.S_IMODE(os.stat(files[0]).st_mode) == 0o600
+    assert out["in_scope_count"] == 1 and out["out_of_scope_count"] == 1

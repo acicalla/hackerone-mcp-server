@@ -6,13 +6,27 @@ from hackerone_mcp.server import _safe, build_server, main
 
 
 class FakeCache:
-    def get_or_compute(self, key, compute, refresh=False):
+    def get_or_compute(self, key, compute, refresh=False, ttl=None):
         return compute()
 
 
 class FakeClient:
+    def __init__(self, state="open"):
+        self.state = state
+
     def list_programs(self):
         return [{"handle": "acme"}]
+
+    def get_program(self, handle):
+        return {"handle": handle, "name": "Acme", "submission_state": self.state,
+                "policy": "p"}
+
+    def get_structured_scopes(self, handle):
+        return [{"asset_type": "WILDCARD", "asset_identifier": "*.acme.com",
+                 "eligible_for_submission": True, "eligible_for_bounty": True}]
+
+    def get_scope_exclusions(self, handle):
+        return []
 
 
 def _config(tmp_path):
@@ -36,6 +50,8 @@ def test_check_auth_missing_config(tmp_path, monkeypatch, capsys):
     # Isolate from any real .env: run in an empty dir with no H1_ENV_FILE.
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("H1_ENV_FILE", raising=False)
+    monkeypatch.setattr("hackerone_mcp.config.DEFAULT_ENV_FILE",
+                        tmp_path / "no-such-env")
     monkeypatch.delenv("H1_USERNAME", raising=False)
     monkeypatch.delenv("H1_API_TOKEN", raising=False)
     rc = main(["--check-auth"])
@@ -51,3 +67,74 @@ def test_safe_converts_hackerone_error():
 def test_safe_converts_unexpected_error():
     result = _safe(lambda: (_ for _ in ()).throw(ValueError("nope")))
     assert result == {"error": "nope", "status": None}
+
+
+# ---- tool surface -----------------------------------------------------------
+def _tool_names(server):
+    import asyncio
+    return {t.name for t in asyncio.run(server.list_tools())}
+
+
+def test_tool_surface_is_read_only_and_minimal(tmp_path):
+    server = build_server(config=_config(tmp_path),
+                          client=FakeClient(), cache=FakeCache())
+    names = _tool_names(server)
+    for removed in ("raw_get", "get_balance", "list_earnings",
+                    "list_cwe_types", "search_directory"):
+        assert removed not in names
+    for required in ("get_engagement_rules", "check_in_scope",
+                     "snapshot_engagement_rules", "get_scope_exclusions"):
+        assert required in names
+    # nothing that could write to the account
+    assert not any(word in name for name in names
+                   for word in ("submit", "create", "delete", "update", "comment"))
+
+
+# ---- CLI scope gate ----------------------------------------------------------
+def _patch_runtime(monkeypatch, tmp_path, client):
+    monkeypatch.setattr("hackerone_mcp.server._runtime",
+                        lambda: (_config(tmp_path), client, FakeCache()))
+
+
+def test_cli_check_exit_0_when_in_scope(tmp_path, monkeypatch, capsys):
+    _patch_runtime(monkeypatch, tmp_path, FakeClient())
+    assert main(["check", "acme", "https://api.acme.com/login"]) == 0
+    assert '"in_scope": true' in capsys.readouterr().out
+
+
+def test_cli_check_exit_1_when_not_in_scope(tmp_path, monkeypatch, capsys):
+    _patch_runtime(monkeypatch, tmp_path, FakeClient())
+    assert main(["check", "acme", "evil.example.org"]) == 1
+    assert main(["check", "acme", "acme.com", "--quiet"]) == 1  # apex not covered
+
+
+def test_cli_check_exit_1_when_program_closed(tmp_path, monkeypatch):
+    _patch_runtime(monkeypatch, tmp_path, FakeClient(state="paused"))
+    assert main(["check", "acme", "api.acme.com", "--quiet"]) == 1
+
+
+def test_cli_check_exit_2_on_error(tmp_path, monkeypatch, capsys):
+    class Broken(FakeClient):
+        def get_structured_scopes(self, handle):
+            raise HackerOneError("down", status=503)
+    _patch_runtime(monkeypatch, tmp_path, Broken())
+    assert main(["check", "acme", "api.acme.com"]) == 2
+
+
+def test_cli_check_exit_2_on_missing_config(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("H1_ENV_FILE", raising=False)
+    monkeypatch.delenv("H1_USERNAME", raising=False)
+    monkeypatch.delenv("H1_API_TOKEN", raising=False)
+    monkeypatch.setattr("hackerone_mcp.config.DEFAULT_ENV_FILE",
+                        tmp_path / "no-such-env")
+    assert main(["check", "acme", "api.acme.com"]) == 2
+
+
+def test_cli_rules_snapshot_writes_file(tmp_path, monkeypatch, capsys):
+    _patch_runtime(monkeypatch, tmp_path, FakeClient())
+    cfg = _config(tmp_path)
+    cfg.evidence_dir = tmp_path / "ev"
+    monkeypatch.setattr("hackerone_mcp.server._runtime",
+                        lambda: (cfg, FakeClient(), FakeCache()))
+    assert main(["rules", "acme", "--snapshot"]) == 0
+    assert len(list((tmp_path / "ev" / "acme").iterdir())) == 1

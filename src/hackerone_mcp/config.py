@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -8,16 +8,25 @@ class ConfigError(Exception):
     pass
 
 
+DEFAULT_ENV_FILE = Path.home() / ".config" / "hackerone-mcp" / "env"
+DEFAULT_CACHE_DIR = Path.home() / ".cache" / "hackerone-mcp"
+DEFAULT_EVIDENCE_DIR = Path.home() / ".local" / "share" / "hackerone-mcp" / "evidence"
+
+
 @dataclass
 class Config:
     username: str
     api_token: str
     cache_dir: Path
     cache_ttl: int
+    # Scope, exclusions and program state are authorization data: they get
+    # their own, much shorter, freshness window than the program list.
+    scope_ttl: int = 300
+    evidence_dir: Path = field(default_factory=lambda: DEFAULT_EVIDENCE_DIR)
 
 
 def _load_env_file(path: Path, target: dict) -> None:
-    """Load KEY=VALUE lines from a .env file into `target`, without overriding
+    """Load KEY=VALUE lines from an env file into `target`, without overriding
     values already present (real environment variables win over the file)."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -35,10 +44,13 @@ def _load_env_file(path: Path, target: dict) -> None:
 
 def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     if env is None:
-        # Production path: optionally hydrate from a .env file so the API token
-        # lives in one gitignored place instead of every client config.
+        # Credentials come from H1_ENV_FILE, or the per-user default location.
+        # The current working directory is deliberately NOT searched: an agent
+        # is often started inside a directory it does not control (a cloned
+        # target repo, a scratch folder), and a stray .env there must not be
+        # able to supply credentials or redirect the cache/evidence folders.
         env_file = os.environ.get("H1_ENV_FILE")
-        path = Path(env_file) if env_file else Path.cwd() / ".env"
+        path = Path(env_file) if env_file else DEFAULT_ENV_FILE
         _load_env_file(path, os.environ)
     env = env if env is not None else os.environ
     username = env.get("H1_USERNAME")
@@ -49,9 +61,13 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         raise ConfigError(
             "Missing required environment variable(s): "
             + ", ".join(missing)
-            + ". Set them in your MCP client config."
+            + ". Set them in the file named by H1_ENV_FILE (default "
+            + str(DEFAULT_ENV_FILE) + ") or in your MCP client config."
         )
-    cache_dir = Path(env.get("H1_CACHE_DIR") or (Path.home() / ".cache" / "hackerone-mcp"))
+    cache_dir = Path(env.get("H1_CACHE_DIR") or DEFAULT_CACHE_DIR)
     cache_ttl = int(env.get("H1_CACHE_TTL") or 3600)
+    scope_ttl = int(env.get("H1_SCOPE_TTL") or 300)
+    evidence_dir = Path(env.get("H1_EVIDENCE_DIR") or DEFAULT_EVIDENCE_DIR)
     return Config(username=username, api_token=api_token,
-                  cache_dir=cache_dir, cache_ttl=cache_ttl)
+                  cache_dir=cache_dir, cache_ttl=cache_ttl,
+                  scope_ttl=scope_ttl, evidence_dir=evidence_dir)

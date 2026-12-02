@@ -77,13 +77,20 @@ def summarize_scope(scopes: list) -> dict:
 
 
 def search_scopes(program_scopes: list, query: str,
-                  asset_type: Optional[str] = None) -> list:
+                  asset_type: Optional[str] = None,
+                  include_out_of_scope: bool = False) -> list:
+    """Find assets by keyword. Out-of-scope assets are left out unless asked
+    for, and every hit says whether it is in scope, so an asset a program has
+    excluded can never be mistaken for a target."""
     q = (query or "").lower()
     results = []
     for entry in program_scopes:
         handle = entry.get("handle")
         for s in entry.get("scopes", []):
             if asset_type and s.get("asset_type") != asset_type:
+                continue
+            in_scope = bool(s.get("eligible_for_submission"))
+            if not in_scope and not include_out_of_scope:
                 continue
             identifier = str(s.get("asset_identifier") or "")
             instruction = str(s.get("instruction") or "")
@@ -93,6 +100,7 @@ def search_scopes(program_scopes: list, query: str,
                 "handle": handle,
                 "asset_identifier": s.get("asset_identifier"),
                 "asset_type": s.get("asset_type"),
+                "in_scope": in_scope,
                 "eligible_for_bounty": s.get("eligible_for_bounty"),
                 "max_severity": s.get("max_severity"),
             })

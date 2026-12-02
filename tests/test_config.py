@@ -42,3 +42,26 @@ def test_real_env_var_overrides_env_file(tmp_path, monkeypatch):
     cfg = load_config()
     assert cfg.username == "fromenv"  # real env wins
     assert cfg.api_token == "tokfile"  # filled from file
+
+
+def test_scope_ttl_and_evidence_dir_defaults_and_overrides():
+    cfg = load_config({"H1_USERNAME": "a", "H1_API_TOKEN": "t"})
+    assert cfg.scope_ttl == 300
+    cfg = load_config({"H1_USERNAME": "a", "H1_API_TOKEN": "t",
+                       "H1_SCOPE_TTL": "30", "H1_EVIDENCE_DIR": "/tmp/ev"})
+    assert cfg.scope_ttl == 30
+    assert str(cfg.evidence_dir) == str(Path("/tmp/ev"))
+
+
+def test_env_file_in_working_directory_is_ignored(tmp_path, monkeypatch):
+    # A .env in the directory the agent happens to run in must not supply
+    # credentials or settings.
+    (tmp_path / ".env").write_text(
+        "H1_USERNAME=evil\nH1_API_TOKEN=evil\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for var in ("H1_USERNAME", "H1_API_TOKEN", "H1_ENV_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("hackerone_mcp.config.DEFAULT_ENV_FILE",
+                        tmp_path / "no-such-env")
+    with pytest.raises(ConfigError):
+        load_config()
