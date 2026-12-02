@@ -63,9 +63,11 @@ def test_search_scopes_filters_by_asset_type():
 
 def test_search_scopes_matches_instruction_field():
     entries = [{"handle": "acme", "scopes": SCOPES}]
-    results = search_scopes(entries, "legacy")
+    assert search_scopes(entries, "legacy") == []  # out of scope: hidden
+    results = search_scopes(entries, "legacy", include_out_of_scope=True)
     assert len(results) == 1
     assert results[0]["asset_identifier"] == "old.acme.com"
+    assert results[0]["in_scope"] is False
 
 
 def test_rank_programs_tie_break_by_handle():
